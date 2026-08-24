@@ -12,6 +12,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
+use Illuminate\Support\Str;
 
 /**
  * Shore-side review of uploaded questionnaires.
@@ -69,6 +70,16 @@ class ExamReviewController extends Controller
      */
     public function reviewBatch(ReviewExamRequest $request, string $batchId): JsonResponse
     {
+        // Uploads always tag their batch with a UUID (ViqController::upload).
+        // Reject anything else before it reaches the query -- a non-uuid could
+        // only be a probe or a bug, never a real batch.
+        if (! Str::isUuid($batchId)) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Invalid upload batch id.',
+            ], 422);
+        }
+
         try {
             $updated = DB::transaction(fn () => TbExam::query()
                 ->where('upload_batch_id', $batchId)

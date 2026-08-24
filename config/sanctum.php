@@ -45,9 +45,14 @@ return [
     | considered expired. This will override any values set in the token's
     | "expires_at" attribute, but first-party sessions are not affected.
     |
+    | 30 days (60 * 24 * 30). A null value never expires; a bounded lifetime
+    | limits the blast radius of a leaked bearer token. Clients (the Flutter app
+    | and the portal) already handle a 401 by returning to the login screen, so
+    | an expired token simply prompts a re-login.
+    |
     */
 
-    'expiration' => null,
+    'expiration' => 60 * 24 * 30,
 
     /*
     |--------------------------------------------------------------------------

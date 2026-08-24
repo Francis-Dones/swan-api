@@ -2,6 +2,7 @@
 
 namespace App\Http\Requests;
 
+use App\Http\Requests\Concerns\BindsVesselToUser;
 use Illuminate\Contracts\Validation\Validator;
 use Illuminate\Foundation\Http\FormRequest;
 use Illuminate\Support\Facades\DB;
@@ -15,6 +16,8 @@ use Illuminate\Support\Facades\DB;
  */
 class StoreViqAnswersRequest extends FormRequest
 {
+    use BindsVesselToUser;
+
     /** The three buttons the app offers. Nothing else is an answer. */
     public const ANSWERS = ['Yes', 'No', 'N/A'];
 

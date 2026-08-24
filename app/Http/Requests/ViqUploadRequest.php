@@ -2,14 +2,20 @@
 
 namespace App\Http\Requests;
 
+use App\Http\Requests\Concerns\BindsVesselToUser;
 use Illuminate\Foundation\Http\FormRequest;
 
 /**
  * POST /api/viq/upload -- submit a vessel's completed questionnaire for
  * shore review. Field lengths follow the tb_exam columns the upload writes.
+ *
+ * Crew are pinned to their own vessel by BindsVesselToUser; shore names the
+ * vessel explicitly.
  */
 class ViqUploadRequest extends FormRequest
 {
+    use BindsVesselToUser;
+
     public function authorize(): bool
     {
         return true;

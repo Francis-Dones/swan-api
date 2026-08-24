@@ -30,7 +30,11 @@ Route::post('/login', [LoginController::class, 'login'])->middleware('throttle:1
 |--------------------------------------------------------------------------
 */
 
-Route::middleware('auth:sanctum')->group(function () {
+// throttle:120,1 -- a generous per-authenticated-caller ceiling (120 req/min).
+// The 273-question questionnaire save is a single POST /viq/answers, so it is
+// nowhere near this limit; the tighter throttle:30,1 on the upload endpoints
+// below is what guards the heavy base64 paths.
+Route::middleware(['auth:sanctum', 'throttle:120,1'])->group(function () {
 
     // ---- Session / account ------------------------------------------------
     Route::get('/user', [LoginController::class, 'getUser']);
@@ -51,7 +55,8 @@ Route::middleware('auth:sanctum')->group(function () {
         Route::get('/answers', [ViqController::class, 'answers']);
         Route::post('/answers', [ViqController::class, 'storeAnswers']);
         Route::get('/status', [ViqController::class, 'status']);
-        Route::post('/upload', [ViqController::class, 'upload']);
+        // Heavier path (creates one tb_exam per PIC) -- tighter ceiling.
+        Route::post('/upload', [ViqController::class, 'upload'])->middleware('throttle:30,1');
     });
 
     // ---- Exams ------------------------------------------------------------
@@ -63,6 +68,8 @@ Route::middleware('auth:sanctum')->group(function () {
         // literal routes have to be declared first or 'status' and 'batch'
         // would be swallowed as exam ids.
         Route::get('/status', [ExamReviewController::class, 'vesselStatus']);
+        // Literal, so it must precede /exams/{id} or 'vessels' is read as an id.
+        Route::get('/vessels', [TbExamController::class, 'vessels']);
         Route::post('/batch/{batchId}/review', [ExamReviewController::class, 'reviewBatch']);
         Route::post('/{id}/review', [ExamReviewController::class, 'review']);
 
@@ -78,8 +85,9 @@ Route::middleware('auth:sanctum')->group(function () {
 
     // ---- Inspection images ------------------------------------------------
     Route::prefix('inspection-images')->group(function () {
-        Route::post('/upload', [InspectionImageController::class, 'storeBase64Image']);
-        Route::post('/upload-group', [InspectionImageController::class, 'uploadGroupImages']);
+        // Base64 blob uploads -- tighter ceiling than the group default.
+        Route::post('/upload', [InspectionImageController::class, 'storeBase64Image'])->middleware('throttle:30,1');
+        Route::post('/upload-group', [InspectionImageController::class, 'uploadGroupImages'])->middleware('throttle:30,1');
         Route::get('/vessel/{vesselId}', [InspectionImageController::class, 'getByVessel']);
 
         // The only endpoint that returns the base64 blob.

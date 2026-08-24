@@ -18,11 +18,6 @@ return Application::configure(basePath: dirname(__DIR__))
         health: '/up',
     )
     ->withMiddleware(function (Middleware $middleware) {
-        // Register your auth.token middleware
-        $middleware->alias([
-            'auth.token' => \App\Http\Middleware\TokenAuth::class,
-        ]);
-
         // The framework default is an unconditional route('login'), and this
         // app has no such route: an unauthenticated API call that did not send
         // Accept: application/json got a RouteNotFoundException (HTTP 500)

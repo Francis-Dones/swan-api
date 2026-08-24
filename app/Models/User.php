@@ -30,4 +30,17 @@ class User extends Authenticatable
         'age' => 'integer',
         'password' => 'hashed', // auto-hash passwords
     ];
+
+    /**
+     * A SHORE/reviewer account with unrestricted vessel access.
+     *
+     * Authorisation on this schema is expressed by users.role (varchar, NOT
+     * NULL, default 'user'). role === 'admin' is the shore/reviewer role;
+     * every other value is CREW, scoped to its own vessel_name. This is the
+     * single source of truth for that distinction -- see App\Support\VesselScope.
+     */
+    public function isShore(): bool
+    {
+        return $this->role === 'admin';
+    }
 }

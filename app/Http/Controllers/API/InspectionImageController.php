@@ -4,6 +4,7 @@ namespace App\Http\Controllers\API;
 
 use App\Http\Controllers\Controller;
 use App\Models\InspectionImage;
+use App\Support\VesselScope;
 use Carbon\Carbon;
 use Illuminate\Database\Eloquent\Builder;
 use Illuminate\Database\QueryException;
@@ -15,6 +16,7 @@ use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
+use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 
 class InspectionImageController extends Controller
 {
@@ -389,9 +391,17 @@ class InspectionImageController extends Controller
             $query = InspectionImage::where('inspection_id', $inspectionId)
                 ->where('is_active', true);
 
+            // Crew see only their own vessel's images.
+            $this->scopeToVessel($query, $request);
+
             return $this->paginatedList($query, $request);
 
         } catch (\Throwable $e) {
+            // A deliberate 403 (crew with no vessel) is not an error to swallow.
+            if ($e instanceof HttpExceptionInterface) {
+                throw $e;
+            }
+
             Log::error('getByInspection error', ['exception' => $e]);
 
             return response()->json([
@@ -416,9 +426,17 @@ class InspectionImageController extends Controller
                 $query->where('vessel_name', trim($vesselName));
             }
 
+            // Crew see only their own vessel's images, whatever vessel_id or
+            // ?vessel_name= was asked for.
+            $this->scopeToVessel($query, $request);
+
             return $this->paginatedList($query, $request);
 
         } catch (\Throwable $e) {
+            if ($e instanceof HttpExceptionInterface) {
+                throw $e;
+            }
+
             Log::error('getByVessel error', ['exception' => $e]);
 
             return response()->json([
@@ -431,11 +449,13 @@ class InspectionImageController extends Controller
     /**
      * Get image with full base64 data. The only endpoint that returns the blob.
      */
-    public function getImage($id): JsonResponse
+    public function getImage(Request $request, $id): JsonResponse
     {
         $image = InspectionImage::find($id);
 
-        if (! $image || ! $image->is_active) {
+        // Cross-vessel access by crew is a 404, not a 403: they may not learn
+        // the row exists.
+        if (! $image || ! $image->is_active || ! $this->visibleTo($image, $request)) {
             return response()->json([
                 'success' => false,
                 'message' => 'Image not found'
@@ -454,12 +474,14 @@ class InspectionImageController extends Controller
     /**
      * Delete image
      */
-    public function deleteImage($id): JsonResponse
+    public function deleteImage(Request $request, $id): JsonResponse
     {
         try {
             $image = InspectionImage::find($id);
 
-            if (! $image) {
+            // Cross-vessel crew never learn the row exists -- 404 before the
+            // already-deleted branch.
+            if (! $image || ! $this->visibleTo($image, $request)) {
                 return response()->json([
                     'success' => false,
                     'message' => 'Image not found'
@@ -486,6 +508,10 @@ class InspectionImageController extends Controller
             ]);
 
         } catch (\Throwable $e) {
+            if ($e instanceof HttpExceptionInterface) {
+                throw $e;
+            }
+
             Log::error('deleteImage error', ['exception' => $e]);
 
             return response()->json([
@@ -498,12 +524,17 @@ class InspectionImageController extends Controller
     /**
      * Delete all images by inspection
      */
-    public function deleteByInspection($inspectionId): JsonResponse
+    public function deleteByInspection(Request $request, $inspectionId): JsonResponse
     {
         try {
-            $count = InspectionImage::where('inspection_id', $inspectionId)
-                ->where('is_active', true)
-                ->update(['is_active' => false]);
+            $query = InspectionImage::where('inspection_id', $inspectionId)
+                ->where('is_active', true);
+
+            // Crew can only soft-delete their own vessel's images; another
+            // vessel's inspection matches nothing and returns 404 below.
+            $this->scopeToVessel($query, $request);
+
+            $count = $query->update(['is_active' => false]);
 
             if ($count == 0) {
                 return response()->json([
@@ -519,6 +550,10 @@ class InspectionImageController extends Controller
             ]);
 
         } catch (\Throwable $e) {
+            if ($e instanceof HttpExceptionInterface) {
+                throw $e;
+            }
+
             Log::error('deleteByInspection error', ['exception' => $e]);
 
             return response()->json([
@@ -569,6 +604,33 @@ class InspectionImageController extends Controller
         $requested = (int) $request->input('per_page', self::DEFAULT_PER_PAGE);
 
         return max(1, min($requested, self::MAX_PER_PAGE));
+    }
+
+    /**
+     * Confine a query to the caller's vessel. A no-op for shore; for crew it
+     * pins vessel_name to their own account (403 if they have none).
+     */
+    private function scopeToVessel(Builder $query, Request $request): void
+    {
+        $user = $request->user();
+
+        if (! VesselScope::isShore($user)) {
+            $query->where('vessel_name', VesselScope::crewVessel($user));
+        }
+    }
+
+    /**
+     * May this caller see this image? Shore always; crew only their own vessel.
+     */
+    private function visibleTo(InspectionImage $image, Request $request): bool
+    {
+        $user = $request->user();
+
+        if (VesselScope::isShore($user)) {
+            return true;
+        }
+
+        return $image->vessel_name === VesselScope::crewVessel($user);
     }
 
     private function resolveInspectionDate($value): Carbon

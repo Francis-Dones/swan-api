@@ -2,7 +2,10 @@
 
 namespace App\Http\Controllers;
 
+use App\Http\Requests\StoreDrillQuestionRequest;
+use App\Http\Requests\UpdateDrillQuestionRequest;
 use App\Models\DrillQuestion;
+use App\Support\VesselScope;
 use Illuminate\Http\Request;
 
 class DrillQuestionController extends Controller
@@ -27,19 +30,11 @@ class DrillQuestionController extends Controller
         return response()->json($question);
     }
 
-    // POST /api/drill-questions
-    public function store(Request $request)
+    // POST /api/drill-questions (shore only -- see StoreDrillQuestionRequest)
+    public function store(StoreDrillQuestionRequest $request)
     {
-        $validated = $request->validate([
-            'question' => 'required|string',
-            'option_a' => 'required|string',
-            'option_b' => 'required|string',
-            'option_c' => 'nullable|string',
-            'option_d' => 'nullable|string',
-            'correct_answer' => 'required|in:A,B,C,D',
-        ]);
-
-        $question = DrillQuestion::create($request->all());
+        // validated(), not all(): only the checked fields reach the model.
+        $question = DrillQuestion::create($request->validated());
 
         return response()->json([
             'message' => 'Question created successfully.',
@@ -47,8 +42,8 @@ class DrillQuestionController extends Controller
         ], 201);
     }
 
-    // PUT /api/drill-questions/{id}
-    public function update(Request $request, $id)
+    // PUT /api/drill-questions/{id} (shore only -- see UpdateDrillQuestionRequest)
+    public function update(UpdateDrillQuestionRequest $request, $id)
     {
         $question = DrillQuestion::find($id);
 
@@ -58,7 +53,7 @@ class DrillQuestionController extends Controller
             ], 404);
         }
 
-        $question->update($request->all());
+        $question->update($request->validated());
 
         return response()->json([
             'message' => 'Question updated successfully.',
@@ -66,9 +61,18 @@ class DrillQuestionController extends Controller
         ]);
     }
 
-    // DELETE /api/drill-questions/{id}
-    public function destroy($id)
+    // DELETE /api/drill-questions/{id} (shore only)
+    public function destroy(Request $request, $id)
     {
+        // No body to validate, so the shore gate is inline rather than in a
+        // FormRequest. Same 403 envelope as the store/update requests.
+        if (! VesselScope::isShore($request->user())) {
+            return response()->json([
+                'success' => false,
+                'message' => 'This action is unauthorized.',
+            ], 403);
+        }
+
         $question = DrillQuestion::find($id);
 
         if (!$question) {
