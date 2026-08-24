@@ -1,5 +1,24 @@
 <?php
 
+/**
+ * NEUTRALISED 2026-08-24.
+ *
+ * This migration previously did Schema::dropIfExists('inspection_images')
+ * followed by Schema::create(...) -- "force schema rebuild". On this project
+ * that is a data-loss bomb: db_swan is shared with the portal app at
+ * C:\xampp\htdocs\swan-sire-portal, inspection_images holds live rows, and any
+ * migrate:fresh / migrate:refresh / fresh deploy would have silently destroyed
+ * the table. (The re-create also introduced the NOT NULL on image_mime_type,
+ * image_size and inspection_date that the original create migration did not
+ * have.)
+ *
+ * The body is now what the filename always claimed: purely additive, guarded
+ * ALTERs that add the three detection-era columns if they are missing.
+ *
+ * The filename is a key in the shared `migrations` table (row id 8/9) --
+ * do not rename this file.
+ */
+
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;
@@ -8,48 +27,46 @@ class AddDetectionColumnsToInspectionImagesTable extends Migration
 {
     public function up()
     {
-        // Force schema rebuild for this table
-        Schema::dropIfExists('inspection_images');
+        if (! Schema::hasTable('inspection_images')) {
+            return;
+        }
 
-        Schema::create('inspection_images', function (Blueprint $table) {
-            $table->id();
-            $table->integer('vessel_id');
-            $table->string('vessel_name', 255)->nullable();  // ADDED
-            $table->string('inspection_id', 50);
-            $table->string('image_name')->nullable();
-            $table->longText('image_data');
-            $table->string('image_mime_type');
-            $table->bigInteger('image_size');
-            $table->string('inspection_type')->nullable();
-            $table->string('inspection_location')->nullable();
-            $table->string('inspector_name')->nullable();
-            $table->text('remarks')->nullable();
-            $table->string('detection_status', 20)->nullable();
-            $table->decimal('detection_confidence', 5, 2)->nullable();
-            $table->boolean('is_active')->default(true);
-            $table->timestamp('inspection_date');
-            $table->timestamps();
+        Schema::table('inspection_images', function (Blueprint $table) {
+            if (! Schema::hasColumn('inspection_images', 'vessel_name')) {
+                $table->string('vessel_name', 255)->nullable();
+            }
 
-            $table->index('vessel_id');
-            $table->index('inspection_id');
-            $table->index('is_active');
+            if (! Schema::hasColumn('inspection_images', 'detection_status')) {
+                $table->string('detection_status', 20)->nullable();
+            }
+
+            if (! Schema::hasColumn('inspection_images', 'detection_confidence')) {
+                $table->decimal('detection_confidence', 5, 2)->nullable();
+            }
         });
     }
 
     public function down()
     {
-        if (Schema::hasTable('tb_inspection_images')) {
-            Schema::table('tb_inspection_images', function (Blueprint $table) {
-                if (Schema::hasColumn('tb_inspection_images', 'detection_status')) {
-                    $table->dropColumn('detection_status');
-                }
-                if (Schema::hasColumn('tb_inspection_images', 'detection_confidence')) {
-                    $table->dropColumn('detection_confidence');
-                }
-                if (Schema::hasColumn('tb_inspection_images', 'vessel_name')) {  // ADDED
-                    $table->dropColumn('vessel_name');
-                }
-            });
+        // down() previously targeted 'tb_inspection_images', a table that does
+        // not exist, so it was a silent no-op. It now targets the real table
+        // and drops only the three columns this migration adds.
+        if (! Schema::hasTable('inspection_images')) {
+            return;
         }
+
+        Schema::table('inspection_images', function (Blueprint $table) {
+            $drop = [];
+
+            foreach (['detection_status', 'detection_confidence', 'vessel_name'] as $column) {
+                if (Schema::hasColumn('inspection_images', $column)) {
+                    $drop[] = $column;
+                }
+            }
+
+            if ($drop !== []) {
+                $table->dropColumn($drop);
+            }
+        });
     }
 }

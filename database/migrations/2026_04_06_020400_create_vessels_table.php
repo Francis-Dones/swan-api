@@ -1,5 +1,15 @@
 <?php
 
+/**
+ * NOTE: despite the filename, this migration creates the inspection_images table.
+ *
+ * There is no `vessels` table in this schema and never has been. The filename
+ * is a key in the `migrations` table, which is shared with the portal app at
+ * C:\xampp\htdocs\swan-sire-portal -- renaming this file would make Laravel
+ * treat it as a new, unrun migration and try to CREATE inspection_images on top
+ * of the live table. Do not rename it.
+ */
+
 use Illuminate\Database\Migrations\Migration;
 use Illuminate\Database\Schema\Blueprint;
 use Illuminate\Support\Facades\Schema;

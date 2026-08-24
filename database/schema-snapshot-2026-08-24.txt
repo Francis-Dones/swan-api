@@ -1,0 +1,285 @@
+SWAN API - live schema snapshot
+Captured: 2026-08-24 (WP1)
+Connection: pgsql 127.0.0.1:5433 db_swan (user postgres; password withheld)
+Server: PostgreSQL 13.23, compiled by Visual C++ build 1944, 64-bit
+
+IMPORTANT: this database is SHARED with the portal app at
+  C:\xampp\htdocs\swan-sire-portal
+and both apps share the same 'migrations' table. See FINDINGS at the bottom.
+
+================================================================
+TABLES
+================================================================
+                 List of relations
+ Schema |          Name          | Type  |  Owner   
+--------+------------------------+-------+----------
+ public | cache                  | table | postgres
+ public | cache_locks            | table | postgres
+ public | drill_questions        | table | postgres
+ public | exams                  | table | postgres
+ public | failed_jobs            | table | postgres
+ public | inspection_images      | table | postgres
+ public | job_batches            | table | postgres
+ public | jobs                   | table | postgres
+ public | migrations             | table | postgres
+ public | personal_access_tokens | table | postgres
+ public | sessions               | table | postgres
+ public | tb_exam                | table | postgres
+ public | users                  | table | postgres
+(13 rows)
+
+
+================================================================
+ROW COUNTS (baseline, before any WP1 migration)
+================================================================
+         t         | count 
+-------------------+-------
+ drill_questions   |     1
+ exams             |     0
+ inspection_images |    12
+ tb_exam           |    28
+ users             |     5
+(5 rows)
+
+
+================================================================
+\d users
+================================================================
+                                            Table "public.users"
+     Column     |              Type              | Collation | Nullable |              Default              
+----------------+--------------------------------+-----------+----------+-----------------------------------
+ id             | bigint                         |           | not null | nextval('users_id_seq'::regclass)
+ username       | character varying(255)         |           | not null | 
+ email          | character varying(255)         |           | not null | 
+ password       | character varying(255)         |           | not null | 
+ address        | character varying(255)         |           |          | 
+ age            | integer                        |           |          | 
+ token          | character varying(255)         |           |          | 
+ token_type     | character varying(255)         |           |          | 'Bearer'::character varying
+ created_at     | timestamp(0) without time zone |           |          | 
+ updated_at     | timestamp(0) without time zone |           |          | 
+ phone_number   | character varying(255)         |           |          | 
+ birthday       | date                           |           |          | 
+ profile_photo  | character varying(255)         |           |          | 
+ role           | character varying(255)         |           | not null | 'user'::character varying
+ is_active      | boolean                        |           | not null | true
+ last_login_at  | timestamp(0) without time zone |           |          | 
+ user_type      | character varying(50)          |           |          | 'user'::character varying
+ company_name   | character varying(255)         |           |          | 
+ contact_person | character varying(255)         |           |          | 
+ phone          | character varying(50)          |           |          | 
+ tax_id         | character varying(100)         |           |          | 
+ payment_terms  | character varying(100)         |           |          | 
+ created_by     | character varying(255)         |           |          | 
+ vessel_name    | character varying(255)         |           |          | 
+Indexes:
+    "users_pkey" PRIMARY KEY, btree (id)
+    "idx_users_company_name" btree (company_name)
+    "idx_users_user_type" btree (user_type)
+    "users_email_unique" UNIQUE CONSTRAINT, btree (email)
+    "users_username_unique" UNIQUE CONSTRAINT, btree (username)
+Referenced by:
+    TABLE "exams" CONSTRAINT "exams_created_by_foreign" FOREIGN KEY (created_by) REFERENCES users(id)
+
+
+================================================================
+\d tb_exam
+================================================================
+                                             Table "public.tb_exam"
+      Column      |              Type              | Collation | Nullable |               Default               
+------------------+--------------------------------+-----------+----------+-------------------------------------
+ id               | bigint                         |           | not null | nextval('tb_exam_id_seq'::regclass)
+ exam_id          | character varying(255)         |           | not null | 
+ vessel_name      | character varying(255)         |           | not null | 
+ person_in_charge | character varying(255)         |           | not null | 
+ submitted_date   | timestamp(0) without time zone |           |          | 
+ submitted_by     | character varying(255)         |           | not null | 
+ email            | character varying(255)         |           | not null | 
+ answers          | json                           |           | not null | 
+ created_at       | timestamp(0) without time zone |           |          | 
+ updated_at       | timestamp(0) without time zone |           |          | 
+Indexes:
+    "tb_exam_pkey" PRIMARY KEY, btree (id)
+    "tb_exam_exam_id_unique" UNIQUE CONSTRAINT, btree (exam_id)
+
+
+================================================================
+\d inspection_images
+================================================================
+                                               Table "public.inspection_images"
+        Column        |              Type              | Collation | Nullable |                    Default                    
+----------------------+--------------------------------+-----------+----------+-----------------------------------------------
+ id                   | bigint                         |           | not null | nextval('inspection_images_id_seq'::regclass)
+ vessel_id            | integer                        |           | not null | 
+ inspection_id        | character varying(50)          |           | not null | 
+ image_name           | character varying(255)         |           |          | 
+ image_data           | text                           |           | not null | 
+ image_mime_type      | character varying(255)         |           | not null | 
+ image_size           | bigint                         |           | not null | 
+ inspection_type      | character varying(255)         |           |          | 
+ inspection_location  | character varying(255)         |           |          | 
+ inspector_name       | character varying(255)         |           |          | 
+ remarks              | text                           |           |          | 
+ detection_status     | character varying(20)          |           |          | 
+ detection_confidence | numeric(5,2)                   |           |          | 
+ is_active            | boolean                        |           | not null | true
+ inspection_date      | timestamp(0) without time zone |           | not null | 
+ created_at           | timestamp(0) without time zone |           |          | 
+ updated_at           | timestamp(0) without time zone |           |          | 
+ vessel_name          | character varying(255)         |           |          | 
+Indexes:
+    "inspection_images_pkey" PRIMARY KEY, btree (id)
+    "inspection_images_inspection_id_index" btree (inspection_id)
+    "inspection_images_is_active_index" btree (is_active)
+    "inspection_images_vessel_id_index" btree (vessel_id)
+
+
+================================================================
+migrations table (shared with swan-sire-portal)
+================================================================
+ id |                             migration                              | batch 
+----+--------------------------------------------------------------------+-------
+  1 | 0001_01_01_000000_create_users_table                               |     1
+  2 | 0001_01_01_000001_create_cache_table                               |     1
+  3 | 0001_01_01_000002_create_jobs_table                                |     1
+  4 | 2019_12_14_000001_create_sessions_table                            |     1
+  5 | 2026_01_01_000000_create_tb_exam_table                             |     1
+  6 | 2026_03_17_040023_create_personal_access_tokens_table              |     1
+  7 | 2026_03_17_044505_add_token_columns_to_users_table                 |     1
+  8 | 2026_04_06_020400_create_vessels_table                             |     1
+  9 | 2026_05_04_084208_add_detection_columns_to_inspection_images_table |     1
+ 10 | 2026_01_01_000005_create_exams_table                               |     2
+ 11 | 2026_01_01_000007_add_missing_columns_to_users_table               |     2
+ 12 | 2026_07_06_060250_add_vessel_name_to_inspection_images_table       |     3
+ 13 | 2026_07_13_023121_add_vessel_name_to_users_table                   |     4
+ 14 | 2026_07_27_012415_create_drill_questions_table                     |     5
+(14 rows)
+
+
+================================================================
+ALL INDEXES on users / tb_exam / inspection_images
+================================================================
+     tablename     |               indexname               |                                                  indexdef                                                  
+-------------------+---------------------------------------+------------------------------------------------------------------------------------------------------------
+ inspection_images | inspection_images_inspection_id_index | CREATE INDEX inspection_images_inspection_id_index ON public.inspection_images USING btree (inspection_id)
+ inspection_images | inspection_images_is_active_index     | CREATE INDEX inspection_images_is_active_index ON public.inspection_images USING btree (is_active)
+ inspection_images | inspection_images_pkey                | CREATE UNIQUE INDEX inspection_images_pkey ON public.inspection_images USING btree (id)
+ inspection_images | inspection_images_vessel_id_index     | CREATE INDEX inspection_images_vessel_id_index ON public.inspection_images USING btree (vessel_id)
+ tb_exam           | tb_exam_exam_id_unique                | CREATE UNIQUE INDEX tb_exam_exam_id_unique ON public.tb_exam USING btree (exam_id)
+ tb_exam           | tb_exam_pkey                          | CREATE UNIQUE INDEX tb_exam_pkey ON public.tb_exam USING btree (id)
+ users             | idx_users_company_name                | CREATE INDEX idx_users_company_name ON public.users USING btree (company_name)
+ users             | idx_users_user_type                   | CREATE INDEX idx_users_user_type ON public.users USING btree (user_type)
+ users             | users_email_unique                    | CREATE UNIQUE INDEX users_email_unique ON public.users USING btree (email)
+ users             | users_pkey                            | CREATE UNIQUE INDEX users_pkey ON public.users USING btree (id)
+ users             | users_username_unique                 | CREATE UNIQUE INDEX users_username_unique ON public.users USING btree (username)
+(11 rows)
+
+
+================================================================
+FINDINGS  (the specific questions WP1 step 1 asked)
+================================================================
+
+1. inspection_images.image_mime_type
+   -> character varying(255)  NOT NULL, no default.
+   This is a live bug trigger. The working-tree
+   InspectionImageController::storeBase64Image writes the key
+   'mime_type' (not 'image_mime_type'), so the column is never
+   populated and every single-image upload fails with a
+   not-null violation. uploadGroupImages uses the correct key.
+   Relaxed to NULL by 2026_08_24_100000_relax_inspection_images_nullability.
+
+2. inspection_images.inspection_date
+   -> timestamp(0) without time zone  NOT NULL, NO default.
+   Also relaxed to NULL by the same migration. (It is set
+   explicitly by both upload paths today, but nothing else
+   guarantees it, and the portal writes to this table too.)
+
+3. inspection_images.image_size
+   -> bigint NOT NULL, no default. Relaxed to NULL as well.
+
+4. users.is_admin
+   -> DOES NOT EXIST.
+   Authorisation on this schema is expressed by two other columns:
+     users.role       varchar(255) NOT NULL default 'user'
+     users.user_type  varchar(50)  default 'user'
+   Anything written against an is_admin flag must be rewritten
+   against role / user_type. No is_admin column was added here.
+
+5. Columns that ALREADY exist on inspection_images
+   (so the guarded migrations for them are deliberate no-ops):
+     vessel_name           varchar(255) NULL
+     detection_status      varchar(20)  NULL
+     detection_confidence  numeric(5,2) NULL
+
+6. Which app's migration filenames appear in `migrations`
+   -> ONLY swan-api's. All 12 files currently in
+      swan-api/database/migrations are recorded as run.
+      NONE of the portal's filenames (2024_01_01_000001_*,
+      2024_01_01_000002_*, 2024_01_01_000003_*, 2024_01_01_000004_*,
+      2026_05_28_064007_*, 2026_07_13_023743_*) are present.
+
+   Two recorded rows have NO corresponding file in swan-api:
+      2026_01_01_000005_create_exams_table          (batch 2)
+      2026_01_01_000007_add_missing_columns_to_users_table (batch 2)
+   These are orphans -- they ran once and the files were later
+   removed/renamed. They are inert for `migrate` (which only runs
+   files absent from the table) but WOULD break `migrate:rollback`.
+
+   *** RISK, not fixed in WP1: because the portal has never
+   recorded its migrations here, running `php artisan migrate`
+   from swan-sire-portal against this database would attempt
+   CREATE TABLE inspection_images / tb_exam / users on tables
+   that already hold live data. Do not run migrate from the
+   portal against db_swan. ***
+
+7. There is no `vessels` table. The migration file named
+   2026_04_06_020400_create_vessels_table.php actually creates
+   inspection_images. The filename is a key in the shared
+   migrations table (row id 8) and therefore must NOT be renamed;
+   a header comment was added to the file instead.
+
+8. Consequence for the two destructive/duplicate migrations
+   edited in WP1: both are ALREADY recorded as run (rows 9 and 12),
+   so Laravel will never execute them against THIS database again.
+   Neutralising them protects fresh installs, other environments,
+   and anyone who runs migrate:fresh / migrate:refresh -- which,
+   with the pre-edit body (dropIfExists + create), would have
+   destroyed the live inspection_images table and its 12 rows.
+
+================================================================
+APPLIED -- result of the WP1 migration run (same day)
+================================================================
+
+Validated on a byte-identical clone (CREATE DATABASE db_swan_wp1_clone
+TEMPLATE db_swan) BEFORE touching db_swan. On the clone the six relevant
+migration rows were deleted from `migrations` and the bodies were forced
+to re-run -- the exact divergent-history scenario the shared migrations
+table creates. Result: all bodies completed, inspection_images still held
+12 rows, and an md5 over (id, image_mime_type, image_size,
+inspection_date, md5(image_data)) was IDENTICAL to live. The clone was
+then dropped.
+
+Applied to db_swan:
+  2026_08_24_100000_relax_inspection_images_nullability   batch 6
+  2026_08_24_100001_create_viq_questions_table            batch 6
+  2026_08_24_100002_create_viq_answers_table              batch 6
+  2026_08_24_100003_add_review_columns_to_tb_exam         batch 6
+A second `php artisan migrate` reported "Nothing to migrate."
+
+Row counts, before -> after:
+  users              5  ->   5
+  tb_exam           28  ->  28
+  inspection_images 12  ->  12
+  viq_questions      -  -> 273  (ViqQuestionSeeder)
+  viq_answers        -  ->   0
+
+inspection_images after: image_mime_type varchar(255) NULL,
+image_size bigint NULL, inspection_date timestamp(0) NULL.
+Lengths preserved; no column was retyped, moved or dropped.
+
+Caveat on `migrate --pretend`: in pretend mode Laravel returns an empty
+result for every SELECT, so Schema::hasTable()/hasColumn() read false and
+the guards in these migrations short-circuit. --pretend therefore
+UNDER-reports what guarded migrations do and is not sufficient
+verification on its own -- the clone test above is what actually proves
+the behaviour. --pretend did confirm the absence of any DROP statement.
