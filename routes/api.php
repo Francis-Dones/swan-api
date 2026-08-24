@@ -4,6 +4,7 @@ use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\Auth\LoginController;
 use App\Http\Controllers\API\InspectionImageController;
 use App\Http\Controllers\TbExamController;
+use App\Http\Controllers\DrillQuestionController;
 
 // Test route
 Route::get('/test', function () {
@@ -13,6 +14,20 @@ Route::get('/test', function () {
 // Public routes
 Route::post('/register', [LoginController::class, 'register']);
 Route::post('/login', [LoginController::class, 'login']);
+
+Route::prefix('drill-questions')->group(function () {
+
+    Route::get('/', [DrillQuestionController::class, 'index']);
+
+    Route::get('/{id}', [DrillQuestionController::class, 'show']);
+
+    Route::post('/', [DrillQuestionController::class, 'store']);
+
+    Route::put('/{id}', [DrillQuestionController::class, 'update']);
+
+    Route::delete('/{id}', [DrillQuestionController::class, 'destroy']);
+
+});
 
 // Protected routes (Sanctum)
 // Add these routes to your api.php file
