@@ -2,8 +2,10 @@
 
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\Auth\LoginController;
+use App\Http\Controllers\API\ExamReviewController;
 use App\Http\Controllers\API\InspectionImageController;
 use App\Http\Controllers\API\VesselController;
+use App\Http\Controllers\API\ViqController;
 use App\Http\Controllers\TbExamController;
 use App\Http\Controllers\DrillQuestionController;
 
@@ -43,10 +45,27 @@ Route::middleware('auth:sanctum')->group(function () {
     // ---- Vessel -----------------------------------------------------------
     Route::get('/vessel/current', [VesselController::class, 'current']);
 
+    // ---- VIQ questionnaire (shared per vessel) ----------------------------
+    Route::prefix('viq')->group(function () {
+        Route::get('/questions', [ViqController::class, 'questions']);
+        Route::get('/answers', [ViqController::class, 'answers']);
+        Route::post('/answers', [ViqController::class, 'storeAnswers']);
+        Route::get('/status', [ViqController::class, 'status']);
+        Route::post('/upload', [ViqController::class, 'upload']);
+    });
+
     // ---- Exams ------------------------------------------------------------
     Route::prefix('exams')->group(function () {
         Route::get('/', [TbExamController::class, 'index']);
         Route::post('/', [TbExamController::class, 'store']);
+
+        // ORDER MATTERS. `/exams/{id}` matches any single segment, so these
+        // literal routes have to be declared first or 'status' and 'batch'
+        // would be swallowed as exam ids.
+        Route::get('/status', [ExamReviewController::class, 'vesselStatus']);
+        Route::post('/batch/{batchId}/review', [ExamReviewController::class, 'reviewBatch']);
+        Route::post('/{id}/review', [ExamReviewController::class, 'review']);
+
         Route::get('/{id}', [TbExamController::class, 'show']);
         Route::put('/{id}', [TbExamController::class, 'update']);
         Route::delete('/{id}', [TbExamController::class, 'destroy']);

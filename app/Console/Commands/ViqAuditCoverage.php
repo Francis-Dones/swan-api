@@ -2,6 +2,7 @@
 
 namespace App\Console\Commands;
 
+use App\Support\PicMatcher;
 use Illuminate\Console\Command;
 use RuntimeException;
 
@@ -11,6 +12,11 @@ use RuntimeException;
  * READ-ONLY. It does not re-tag, rewrite or persist anything -- it only reads
  * database/data/viq_questions.json and database/data/viq_pic_options.json and
  * prints what the Flutter app's own filter would select.
+ *
+ * The matching rules live in App\Support\PicMatcher -- a verbatim port of the
+ * Flutter app's _filterByPic, which this command used to carry its own copy
+ * of. The /viq endpoints and the upload gate use the same class, so the audit
+ * can never report on rules that differ from the ones the API applies.
  */
 class ViqAuditCoverage extends Command
 {
@@ -19,111 +25,11 @@ class ViqAuditCoverage extends Command
 
     protected $description = 'Report VIQ question categories not reachable from any PIC dropdown option';
 
-    /**
-     * ===================================================================
-     * SOURCE OF TRUTH -- _filterByPic, copied verbatim from
-     * swan_app/lib/view/dashboard_page.dart (lines 4367-4387).
-     * A later package ports this to production PHP and MUST match it.
-     * ===================================================================
-     *
-     *   void _filterByPic(String? pic) {
-     *     if (pic == null || pic.isEmpty) {
-     *       setState(() => _filtered = []);
-     *       return;
-     *     }
-     *     setState(() {
-     *       _filtered = _questions.where((q) {
-     *         if (q.category == pic) return true;
-     *         if (pic == 'All' && (q.category.contains('All') || q.category.contains('Master'))) return true;
-     *         if (pic == 'Master and Officers' && (q.category == 'Master and Officers' || q.category == 'Master and All Officers')) return true;
-     *         if (pic == 'Chief Engineer' && q.category == 'Chief Engineer and Engineers') return true;
-     *         if (pic == 'Engineers' && (q.category == 'Engineers' || q.category == 'Chief Engineer and Engineers')) return true;
-     *         if (pic == 'All Officers' && q.category.contains('Officers')) return true;
-     *         if (pic == 'All Deck Officers' && q.category == 'All Deck Officers') return true;
-     *         if (pic == 'All Deck Staff' && q.category == 'All Deck Staff') return true;
-     *         if (pic == 'All Crew' && q.category == 'Master and All Crew') return true;
-     *         if (q.category.contains(pic)) return true;
-     *         return false;
-     *       }).toList();
-     *     });
-     *   }
-     *
-     * Notes on the port below:
-     *  - Dart's String.contains(String) is a case-SENSITIVE substring test,
-     *    which is exactly PHP's str_contains(). No normalisation is applied
-     *    anywhere in the Dart original, so none is applied here.
-     *  - Rule order is preserved even though the rules are pure predicates
-     *    OR-ed together, so that a future refactor cannot quietly reorder them.
-     *  - The final catch-all `q.category.contains(pic)` is what makes most of
-     *    the dropdown work; the explicit rules above it are special cases.
-     */
-    private function matchesPic(string $category, string $pic): bool
-    {
-        // if (pic == null || pic.isEmpty) -> selects nothing
-        if ($pic === '') {
-            return false;
-        }
-
-        // if (q.category == pic) return true;
-        if ($category === $pic) {
-            return true;
-        }
-
-        // if (pic == 'All' && (q.category.contains('All') || q.category.contains('Master'))) return true;
-        if ($pic === 'All' && (str_contains($category, 'All') || str_contains($category, 'Master'))) {
-            return true;
-        }
-
-        // if (pic == 'Master and Officers' && (q.category == 'Master and Officers' || q.category == 'Master and All Officers')) return true;
-        if ($pic === 'Master and Officers'
-            && ($category === 'Master and Officers' || $category === 'Master and All Officers')) {
-            return true;
-        }
-
-        // if (pic == 'Chief Engineer' && q.category == 'Chief Engineer and Engineers') return true;
-        if ($pic === 'Chief Engineer' && $category === 'Chief Engineer and Engineers') {
-            return true;
-        }
-
-        // if (pic == 'Engineers' && (q.category == 'Engineers' || q.category == 'Chief Engineer and Engineers')) return true;
-        if ($pic === 'Engineers'
-            && ($category === 'Engineers' || $category === 'Chief Engineer and Engineers')) {
-            return true;
-        }
-
-        // if (pic == 'All Officers' && q.category.contains('Officers')) return true;
-        if ($pic === 'All Officers' && str_contains($category, 'Officers')) {
-            return true;
-        }
-
-        // if (pic == 'All Deck Officers' && q.category == 'All Deck Officers') return true;
-        if ($pic === 'All Deck Officers' && $category === 'All Deck Officers') {
-            return true;
-        }
-
-        // if (pic == 'All Deck Staff' && q.category == 'All Deck Staff') return true;
-        if ($pic === 'All Deck Staff' && $category === 'All Deck Staff') {
-            return true;
-        }
-
-        // if (pic == 'All Crew' && q.category == 'Master and All Crew') return true;
-        if ($pic === 'All Crew' && $category === 'Master and All Crew') {
-            return true;
-        }
-
-        // if (q.category.contains(pic)) return true;
-        if (str_contains($category, $pic)) {
-            return true;
-        }
-
-        // return false;
-        return false;
-    }
-
     public function handle(): int
     {
         $questions = $this->loadJson(database_path('data/viq_questions.json'));
-        $pics = $this->loadJson(database_path('data/viq_pic_options.json'));
+        // Same file the API reads, through the same accessor.
+        $pics = PicMatcher::picOptions();
 
         $categoryCounts = [];
         foreach ($questions as $question) {
@@ -141,7 +47,7 @@ class ViqAuditCoverage extends Command
             $count = 0;
 
             foreach ($categoryCounts as $category => $n) {
-                if ($this->matchesPic($category, $pic)) {
+                if (PicMatcher::matches($category, $pic)) {
                     $matchedCategories[] = $category;
                     $count += $n;
                     $reachedCategories[$category] = true;
