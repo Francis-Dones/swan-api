@@ -5,11 +5,23 @@ namespace App\Http\Controllers\Auth;
 use App\Http\Controllers\Controller;
 use App\Models\User;
 use Illuminate\Http\Request;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
 use Illuminate\Validation\Rules\Password;
+use Laravel\Sanctum\PersonalAccessToken;
 
 class LoginController extends Controller
 {
+    /**
+     * How many access tokens a single user may hold at once. Logging in from a
+     * sixth device silently evicts the oldest token rather than the tokens of
+     * every other device.
+     */
+    private const MAX_TOKENS_PER_USER = 5;
+
+    /** Fallback device name when the client does not send a usable one. */
+    private const DEFAULT_DEVICE_NAME = 'mobile';
+
     // ================= REGISTER =================
     public function register(Request $request)
     {
@@ -34,7 +46,7 @@ class LoginController extends Controller
         ]);
 
         // Create token
-        $token = $user->createToken('auth_token')->plainTextToken;
+        $token = $this->issueToken($user, $this->deviceName($request));
 
         return response()->json([
             'status' => 'success',
@@ -65,11 +77,10 @@ class LoginController extends Controller
             ], 401);
         }
 
-        // Delete previous tokens
-        $user->tokens()->delete();
-
-        // Create new token
-        $token = $user->createToken('auth_token')->plainTextToken;
+        // Revoke only THIS device's previous token. The old code deleted every
+        // token the user had, so signing in on a phone silently logged the same
+        // account out of the portal (and every other device).
+        $token = $this->issueToken($user, $this->deviceName($request));
 
         return response()->json([
             'status' => 'success',
@@ -80,6 +91,65 @@ class LoginController extends Controller
                 'token_type' => 'Bearer',
             ]
         ], 200);
+    }
+
+    /**
+     * Normalise the client-supplied device name into a token name.
+     *
+     * Never rejects: an unusable value falls back to the default rather than
+     * 422-ing a login that would otherwise succeed.
+     */
+    private function deviceName(Request $request): string
+    {
+        $raw = $request->input('device_name', self::DEFAULT_DEVICE_NAME);
+
+        // Guards against `device_name[]=x`, which arrives as an array.
+        if (! is_string($raw)) {
+            return self::DEFAULT_DEVICE_NAME;
+        }
+
+        // Strip control characters (\p{C} also covers invisible separators).
+        // preg_replace returns null on malformed UTF-8 input.
+        $clean = preg_replace('/\p{C}+/u', '', $raw);
+
+        if ($clean === null) {
+            return self::DEFAULT_DEVICE_NAME;
+        }
+
+        $clean = mb_substr(trim($clean), 0, 100);
+
+        return $clean === '' ? self::DEFAULT_DEVICE_NAME : $clean;
+    }
+
+    /**
+     * Issue a token for one device, revoking that device's previous token and
+     * capping the user at MAX_TOKENS_PER_USER (oldest id evicted first).
+     */
+    private function issueToken(User $user, string $deviceName): string
+    {
+        return DB::transaction(function () use ($user, $deviceName) {
+            $user->tokens()->where('name', $deviceName)->delete();
+
+            $plainTextToken = $user->createToken($deviceName)->plainTextToken;
+
+            $keep = $user->tokens()
+                ->orderByDesc('id')
+                ->limit(self::MAX_TOKENS_PER_USER)
+                ->pluck('id');
+
+            $user->tokens()->whereNotIn('id', $keep)->delete();
+
+            return $plainTextToken;
+        });
+    }
+
+    /**
+     * The live schema has no is_admin column; authorisation is expressed by
+     * users.role (varchar, NOT NULL, default 'user').
+     */
+    private function isAdmin(?User $user): bool
+    {
+        return $user !== null && $user->role === 'admin';
     }
 
     // ================= GET AUTHENTICATED USER =================
@@ -114,12 +184,13 @@ class LoginController extends Controller
             ], 404);
         }
 
-        // Only allow self or admin
-        if ($request->user()->id !== $user->id && !$request->user()->is_admin) {
+        // Only allow self or admin. This used to test a non-existent is_admin
+        // column, which always read null -- i.e. it denied every admin too.
+        if ($request->user()->id !== $user->id && ! $this->isAdmin($request->user())) {
             return response()->json([
-                'status' => 'error',
-                'message' => 'Unauthorized',
-            ], 401);
+                'success' => false,
+                'message' => 'This action is unauthorized.',
+            ], 403);
         }
 
         return response()->json([
@@ -238,11 +309,12 @@ class LoginController extends Controller
             ], 404);
         }
 
-        // Check if authenticated user is admin
-        if (!$request->user()->is_admin) {
+        // Check if authenticated user is admin. Same dead is_admin check as
+        // viewUser: it denied everybody, admins included.
+        if (! $this->isAdmin($request->user())) {
             return response()->json([
-                'status' => 'error',
-                'message' => 'Unauthorized. Admin access required.',
+                'success' => false,
+                'message' => 'This action is unauthorized. Admin access required.',
             ], 403);
         }
 
@@ -277,8 +349,11 @@ class LoginController extends Controller
             $user->vessel_name = $request->vessel_name;
         }
 
-        if ($request->has('is_admin')) {
-            $user->is_admin = $request->is_admin;
+        // is_admin is not a column. Writing to it threw a "column does not
+        // exist" QueryException on save, so passing the flag at all turned this
+        // endpoint into a 500. Translate it onto the column that does exist.
+        if ($request->has('is_admin') && $request->input('is_admin') !== null) {
+            $user->role = $request->boolean('is_admin') ? 'admin' : 'user';
         }
 
         if ($request->has('password') && $request->password) {
@@ -299,7 +374,13 @@ class LoginController extends Controller
     // ================= LOGOUT =================
     public function logout(Request $request)
     {
-        $request->user()->currentAccessToken()->delete();
+        $token = $request->user()->currentAccessToken();
+
+        // Only a real bearer token can be revoked. A session-authenticated
+        // sanctum request yields a TransientToken, which has no delete().
+        if ($token instanceof PersonalAccessToken) {
+            $token->delete();
+        }
 
         return response()->json([
             'status' => 'success',

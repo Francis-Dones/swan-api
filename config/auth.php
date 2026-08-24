@@ -42,6 +42,17 @@ return [
             'driver' => 'session',
             'provider' => 'users',
         ],
+
+        // .env sets AUTH_GUARD=api, but no 'api' guard was ever defined here,
+        // so ANY code path that touched the default guard died with
+        // "Auth guard [api] is not defined" -- including
+        // ThrottleRequests::resolveRequestSignature(), which calls
+        // $request->user() to key the rate limiter. This is that guard: token
+        // auth, same driver and provider as auth:sanctum.
+        'api' => [
+            'driver' => 'sanctum',
+            'provider' => 'users',
+        ],
     ],
 
     /*

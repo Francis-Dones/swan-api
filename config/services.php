@@ -35,4 +35,15 @@ return [
         ],
     ],
 
+    'anthropic' => [
+        'key' => env('ANTHROPIC_API_KEY'),
+    ],
+
+    'viq' => [
+        // Server-side Claude image/location detection. Off unless explicitly
+        // enabled: it costs money, adds ~30s of latency to an upload, and the
+        // mobile client already does its own on-device similarity check.
+        'server_detection' => env('VIQ_SERVER_DETECTION', false),
+    ],
+
 ];
