@@ -4,7 +4,13 @@ namespace App\Http\Controllers\API;
 
 use App\Http\Controllers\Controller;
 use App\Models\InspectionImage;
+use Carbon\Carbon;
+use Illuminate\Database\Eloquent\Builder;
+use Illuminate\Database\QueryException;
+use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Pagination\LengthAwarePaginator;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Validator;
 use Illuminate\Support\Str;
 use Illuminate\Support\Facades\Http;
@@ -12,10 +18,19 @@ use Illuminate\Support\Facades\Log;
 
 class InspectionImageController extends Controller
 {
+    private const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+
+    /** Hard cap on one group upload -- each row carries a base64 blob. */
+    private const MAX_GROUP_IMAGES = 50;
+
+    private const DEFAULT_PER_PAGE = 25;
+
+    private const MAX_PER_PAGE = 100;
+
     /**
      * Store base64 image to database (SINGLE UPLOAD)
      */
-    public function storeBase64Image(Request $request)
+    public function storeBase64Image(Request $request): JsonResponse
     {
         try {
             // Check if request has data
@@ -29,7 +44,7 @@ class InspectionImageController extends Controller
             // Validate request
             $validator = Validator::make($request->all(), [
                 'vessel_id' => 'required|integer',
-                'vessel_name' => 'nullable|string|max:255',  // ADDED
+                'vessel_name' => 'nullable|string|max:255',
                 'inspection_id' => 'required|string|max:50',
                 'image' => 'required|string',
                 'image_name' => 'nullable|string|max:255',
@@ -37,7 +52,11 @@ class InspectionImageController extends Controller
                 'inspection_location' => 'nullable|string|max:255',
                 'inspector_name' => 'nullable|string|max:150',
                 'remarks' => 'nullable|string',
-                'enable_detection' => 'nullable|boolean'
+                'inspection_date' => 'nullable|date',
+                'enable_detection' => 'nullable|boolean',
+                // Similarity score computed on the device.
+                'client_detection_status' => 'nullable|in:match,weak,skipped',
+                'client_detection_confidence' => 'nullable|numeric|between:0,1',
             ]);
 
             if ($validator->fails()) {
@@ -59,7 +78,7 @@ class InspectionImageController extends Controller
             // Process base64 image
             $imageData = $this->processBase64Image($request->image);
 
-            if (!$imageData) {
+            if (! $imageData) {
                 return response()->json([
                     'success' => false,
                     'message' => 'Invalid base64 image format. Please check your image data.'
@@ -67,45 +86,58 @@ class InspectionImageController extends Controller
             }
 
             // Check if image size is within limit (max 10MB)
-            if ($imageData['size'] > 10 * 1024 * 1024) {
+            if ($imageData['size'] > self::MAX_IMAGE_BYTES) {
                 return response()->json([
                     'success' => false,
                     'message' => 'Image size exceeds 10MB limit. Please compress your image.'
                 ], 400);
             }
 
-            // Object Detection: Compare image with requested location
-            $detectionEnabled = $request->enable_detection !== false; // Default enabled
+            // Start from whatever the client measured on-device.
+            $detectionStatus = $request->input('client_detection_status');
+            $detectionConfidence = $this->scaleClientConfidence(
+                $request->input('client_detection_confidence')
+            );
+
             $detectionResult = null;
 
-            if ($detectionEnabled && $request->inspection_location) {
+            if ($this->serverDetectionEnabled($request) && $request->inspection_location) {
                 $detectionResult = $this->detectAndValidateImageLocation(
                     $imageData['base64'],
                     $request->inspection_location
                 );
 
-                if (!$detectionResult['success']) {
+                if (! $detectionResult['success']) {
                     return response()->json([
                         'success' => false,
                         'message' => 'Image validation failed: ' . $detectionResult['message'],
                         'detection_details' => $detectionResult['details']
                     ], 400);
                 }
+
+                // A server verdict supersedes the client's own score.
+                $detectionStatus = 'passed';
+                $detectionConfidence = $this->numericConfidence($detectionResult);
             }
 
             // Create record
             $inspectionImage = InspectionImage::create([
                 'vessel_id' => $request->vessel_id,
-                'vessel_name' => $request->vessel_name,  // ADDED
+                'vessel_name' => $request->vessel_name,
                 'inspection_id' => $request->inspection_id,
                 'image_name' => $request->image_name ?? $imageData['filename'],
                 'image_data' => $imageData['base64'],
-                'mime_type' => $imageData['mime_type'],
+                // Was 'mime_type', a column that does not exist -- the value was
+                // silently dropped and the NOT NULL image_mime_type blew up.
+                'image_mime_type' => $imageData['mime_type'],
                 'image_size' => $imageData['size'],
                 'inspection_type' => $request->inspection_type,
                 'inspection_location' => $request->inspection_location,
                 'inspector_name' => $request->inspector_name,
                 'remarks' => $request->remarks,
+                'inspection_date' => $this->resolveInspectionDate($request->input('inspection_date')),
+                'detection_status' => $detectionStatus,
+                'detection_confidence' => $detectionConfidence,
             ]);
 
             return response()->json([
@@ -115,11 +147,12 @@ class InspectionImageController extends Controller
                 'detection_details' => $detectionResult['details'] ?? null
             ], 201);
 
-        } catch (\Exception $e) {
-            Log::error('storeBase64Image error: ' . $e->getMessage());
+        } catch (\Throwable $e) {
+            Log::error('storeBase64Image error', ['exception' => $e]);
+
             return response()->json([
                 'success' => false,
-                'message' => 'Failed to store image: ' . $e->getMessage()
+                'message' => 'Failed to store image'
             ], 500);
         }
     }
@@ -127,7 +160,7 @@ class InspectionImageController extends Controller
     /**
      * Upload multiple images (Group Inspection)
      */
-    public function uploadGroupImages(Request $request)
+    public function uploadGroupImages(Request $request): JsonResponse
     {
         try {
             // Check if request has data
@@ -140,15 +173,16 @@ class InspectionImageController extends Controller
 
             $validator = Validator::make($request->all(), [
                 'vessel_id' => 'required|integer',
-                'vessel_name' => 'nullable|string|max:255',  // ADDED
+                'vessel_name' => 'nullable|string|max:255',
                 'inspection_id' => 'required|string|max:50',
-                'images' => 'required|array|min:1',
+                'images' => 'required|array|min:1|max:' . self::MAX_GROUP_IMAGES,
                 'images.*.image' => 'required|string',
                 'images.*.image_name' => 'nullable|string|max:255',
                 'images.*.inspection_type' => 'nullable|string|max:100',
                 'images.*.inspection_location' => 'nullable|string|max:255',
                 'images.*.remarks' => 'nullable|string',
                 'inspector_name' => 'nullable|string|max:150',
+                'inspection_date' => 'nullable|date',
                 'enable_detection' => 'nullable|boolean'
             ]);
 
@@ -160,105 +194,115 @@ class InspectionImageController extends Controller
                 ], 422);
             }
 
-            // Check if images array is empty
-            if (empty($request->images) || count($request->images) == 0) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'No images provided. Please provide at least one image.'
-                ], 400);
-            }
-
             $uploadedImages = [];
             $failedImages = [];
-            $detectionEnabled = $request->enable_detection !== false;
+            $detectionEnabled = $this->serverDetectionEnabled($request);
 
-            foreach ($request->images as $index => $imageItem) {
-                // Check if image field is empty
-                if (empty($imageItem['image']) || $imageItem['image'] == 'data:image/jpeg;base64,...') {
-                    $failedImages[] = [
-                        'index' => $index,
-                        'image_name' => $imageItem['image_name'] ?? 'unknown',
-                        'error' => 'Empty or invalid image data'
-                    ];
-                    continue;
-                }
+            // One inspection date for the whole group.
+            $inspectionDate = $this->resolveInspectionDate($request->input('inspection_date'));
 
-                try {
-                    $imageData = $this->processBase64Image($imageItem['image']);
-
-                    if (!$imageData) {
+            // Atomic: a driver-level failure part way through the loop must not
+            // leave half a group inserted.
+            DB::transaction(function () use ($request, $detectionEnabled, $inspectionDate, &$uploadedImages, &$failedImages) {
+                foreach ($request->images as $index => $imageItem) {
+                    // Check if image field is empty
+                    if (empty($imageItem['image']) || $imageItem['image'] == 'data:image/jpeg;base64,...') {
                         $failedImages[] = [
                             'index' => $index,
                             'image_name' => $imageItem['image_name'] ?? 'unknown',
-                            'error' => 'Invalid base64 image format'
+                            'error' => 'Empty or invalid image data'
                         ];
                         continue;
                     }
 
-                    // Check image size limit
-                    if ($imageData['size'] > 10 * 1024 * 1024) {
-                        $failedImages[] = [
-                            'index' => $index,
-                            'image_name' => $imageItem['image_name'] ?? $imageData['filename'],
-                            'error' => 'Image size exceeds 10MB limit'
-                        ];
-                        continue;
-                    }
+                    try {
+                        $imageData = $this->processBase64Image($imageItem['image']);
 
-                    // Object Detection for each image if location specified
-                    $detectionResult = null;
-                    $inspectionLocation = $imageItem['inspection_location'] ?? $request->inspection_location ?? null;
-
-                    if ($detectionEnabled && $inspectionLocation) {
-                        $detectionResult = $this->detectAndValidateImageLocation(
-                            $imageData['base64'],
-                            $inspectionLocation
-                        );
-
-                        if (!$detectionResult['success']) {
+                        if (! $imageData) {
                             $failedImages[] = [
                                 'index' => $index,
-                                'image_name' => $imageItem['image_name'] ?? $imageData['filename'],
-                                'error' => 'Detection failed: ' . $detectionResult['message'],
-                                'detection_details' => $detectionResult['details']
+                                'image_name' => $imageItem['image_name'] ?? 'unknown',
+                                'error' => 'Invalid base64 image format'
                             ];
                             continue;
                         }
+
+                        // Check image size limit
+                        if ($imageData['size'] > self::MAX_IMAGE_BYTES) {
+                            $failedImages[] = [
+                                'index' => $index,
+                                'image_name' => $imageItem['image_name'] ?? $imageData['filename'],
+                                'error' => 'Image size exceeds 10MB limit'
+                            ];
+                            continue;
+                        }
+
+                        // Object Detection for each image if location specified
+                        $detectionResult = null;
+                        $inspectionLocation = $imageItem['inspection_location'] ?? $request->inspection_location ?? null;
+
+                        if ($detectionEnabled && $inspectionLocation) {
+                            $detectionResult = $this->detectAndValidateImageLocation(
+                                $imageData['base64'],
+                                $inspectionLocation
+                            );
+
+                            if (! $detectionResult['success']) {
+                                $failedImages[] = [
+                                    'index' => $index,
+                                    'image_name' => $imageItem['image_name'] ?? $imageData['filename'],
+                                    'error' => 'Detection failed: ' . $detectionResult['message'],
+                                    'detection_details' => $detectionResult['details']
+                                ];
+                                continue;
+                            }
+                        }
+
+                        $inspectionImage = InspectionImage::create([
+                            'vessel_id' => $request->vessel_id,
+                            'vessel_name' => $request->vessel_name,
+                            'inspection_id' => $request->inspection_id,
+                            'image_name' => $imageItem['image_name'] ?? $imageData['filename'],
+                            'image_data' => $imageData['base64'],
+                            'image_mime_type' => $imageData['mime_type'],
+                            'image_size' => $imageData['size'],
+                            'inspection_type' => $imageItem['inspection_type'] ?? $request->inspection_type,
+                            'inspection_location' => $inspectionLocation,
+                            'inspector_name' => $request->inspector_name,
+                            'remarks' => $imageItem['remarks'] ?? null,
+                            'inspection_date' => $inspectionDate,
+                            'detection_status' => $detectionResult ? 'passed' : null,
+                            // detection_confidence is numeric(5,2); Claude
+                            // answers "high"/"medium"/"low", which is not.
+                            'detection_confidence' => $this->numericConfidence($detectionResult),
+                        ]);
+
+                        $uploadedImages[] = [
+                            'id' => $inspectionImage->id,
+                            'vessel_name' => $inspectionImage->vessel_name,
+                            'image_name' => $inspectionImage->image_name,
+                            'image_size' => $inspectionImage->image_size,
+                            'image_mime_type' => $inspectionImage->image_mime_type,
+                            'inspection_date' => $inspectionImage->inspection_date,
+                            'detection' => $detectionResult ? 'passed' : 'not_applicable'
+                        ];
+
+                    } catch (QueryException $e) {
+                        // Must NOT be swallowed: inside a Postgres transaction
+                        // every subsequent statement would fail with "current
+                        // transaction is aborted". Let it roll the batch back.
+                        throw $e;
+                    } catch (\Exception $e) {
+                        $failedImages[] = [
+                            'index' => $index,
+                            'image_name' => $imageItem['image_name'] ?? 'unknown',
+                            'error' => 'Could not process image'
+                        ];
+
+                        Log::error('uploadGroupImages item error', ['index' => $index, 'exception' => $e]);
                     }
-
-                    $inspectionImage = InspectionImage::create([
-                        'vessel_id' => $request->vessel_id,
-                        'vessel_name' => $request->vessel_name,  // ADDED
-                        'inspection_id' => $request->inspection_id,
-                        'image_name' => $imageItem['image_name'] ?? $imageData['filename'],
-                        'image_data' => $imageData['base64'],
-                        'image_mime_type' => $imageData['mime_type'],
-                        'image_size' => $imageData['size'],
-                        'inspection_type' => $imageItem['inspection_type'] ?? $request->inspection_type,
-                        'inspection_location' => $inspectionLocation,
-                        'inspector_name' => $request->inspector_name,
-                        'remarks' => $imageItem['remarks'] ?? null,
-                        'inspection_date' => now(),
-                        'detection_status' => $detectionResult ? ($detectionResult['success'] ? 'passed' : 'failed') : null,
-                        'detection_confidence' => $detectionResult['confidence'] ?? null
-                    ]);
-
-                    $uploadedImages[] = [
-                        'id' => $inspectionImage->id,
-                        'vessel_name' => $inspectionImage->vessel_name,  // ADDED
-                        'image_name' => $inspectionImage->image_name,
-                        'image_size' => $inspectionImage->image_size,
-                        'detection' => $detectionResult ? 'passed' : 'not_applicable'
-                    ];
-
-                } catch (\Exception $e) {
-                    $failedImages[] = [
-                        'index' => $index,
-                        'image_name' => $imageItem['image_name'] ?? 'unknown',
-                        'error' => $e->getMessage()
-                    ];
                 }
-            }
+            });
 
             // Return response based on upload results
             if (count($uploadedImages) == 0 && count($failedImages) > 0) {
@@ -297,10 +341,12 @@ class InspectionImageController extends Controller
                 ]
             ], 201);
 
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
+            Log::error('uploadGroupImages error', ['exception' => $e]);
+
             return response()->json([
                 'success' => false,
-                'message' => 'Failed to upload: ' . $e->getMessage()
+                'message' => 'Failed to upload images'
             ], 500);
         }
     }
@@ -308,7 +354,7 @@ class InspectionImageController extends Controller
     /**
      * Check if inspection has images
      */
-    public function hasImages($inspectionId)
+    public function hasImages($inspectionId): JsonResponse
     {
         try {
             $count = InspectionImage::where('inspection_id', $inspectionId)
@@ -321,7 +367,9 @@ class InspectionImageController extends Controller
                 'total_images' => $count
             ]);
 
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
+            Log::error('hasImages error', ['exception' => $e]);
+
             return response()->json([
                 'success' => false,
                 'message' => 'Failed to check images'
@@ -330,34 +378,22 @@ class InspectionImageController extends Controller
     }
 
     /**
-     * Get images by inspection with pagination
+     * Get images by inspection with pagination.
+     *
+     * Never returns image_data -- use GET /inspection-images/{id} (image_url)
+     * for the blob.
      */
-    public function getByInspection($inspectionId, Request $request)
+    public function getByInspection($inspectionId, Request $request): JsonResponse
     {
         try {
-            $perPage = $request->get('per_page', 15);
+            $query = InspectionImage::where('inspection_id', $inspectionId)
+                ->where('is_active', true);
 
-            $images = InspectionImage::where('inspection_id', $inspectionId)
-                ->where('is_active', true)
-                ->orderBy('inspection_date', 'desc')
-                ->paginate($perPage);
+            return $this->paginatedList($query, $request);
 
-            if ($images->isEmpty()) {
-                return response()->json([
-                    'success' => true,
-                    'message' => 'No images found for this inspection',
-                    'data' => [],
-                    'total' => 0
-                ]);
-            }
+        } catch (\Throwable $e) {
+            Log::error('getByInspection error', ['exception' => $e]);
 
-            return response()->json([
-                'success' => true,
-                'data' => $images,
-                'total' => $images->total()
-            ]);
-
-        } catch (\Exception $e) {
             return response()->json([
                 'success' => false,
                 'message' => 'Failed to fetch images'
@@ -366,32 +402,25 @@ class InspectionImageController extends Controller
     }
 
     /**
-     * Get all images by vessel
+     * Get all images by vessel, optionally narrowed by ?vessel_name=.
      */
-    public function getByVessel($vesselId)
+    public function getByVessel($vesselId, Request $request): JsonResponse
     {
         try {
-            $images = InspectionImage::where('vessel_id', $vesselId)
-                ->where('is_active', true)
-                ->orderBy('inspection_date', 'desc')
-                ->get();
+            $query = InspectionImage::where('vessel_id', $vesselId)
+                ->where('is_active', true);
 
-            if ($images->isEmpty()) {
-                return response()->json([
-                    'success' => true,
-                    'message' => 'No images found for this vessel',
-                    'count' => 0,
-                    'data' => []
-                ]);
+            $vesselName = $request->input('vessel_name');
+
+            if (is_string($vesselName) && trim($vesselName) !== '') {
+                $query->where('vessel_name', trim($vesselName));
             }
 
-            return response()->json([
-                'success' => true,
-                'count' => $images->count(),
-                'data' => $images
-            ]);
+            return $this->paginatedList($query, $request);
 
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
+            Log::error('getByVessel error', ['exception' => $e]);
+
             return response()->json([
                 'success' => false,
                 'message' => 'Failed to fetch images'
@@ -400,45 +429,44 @@ class InspectionImageController extends Controller
     }
 
     /**
-     * Get image with full base64 data
+     * Get image with full base64 data. The only endpoint that returns the blob.
      */
-    public function getImage($id)
+    public function getImage($id): JsonResponse
     {
-        try {
-            $image = InspectionImage::findOrFail($id);
+        $image = InspectionImage::find($id);
 
-            if (!$image->is_active) {
-                return response()->json([
-                    'success' => false,
-                    'message' => 'Image not found or已被删除'
-                ], 404);
-            }
-
-            // Add full base64 with mime type prefix
-            $image->full_base64 = 'data:' . $image->image_mime_type . ';base64,' . $image->image_data;
-
-            return response()->json([
-                'success' => true,
-                'data' => $image
-            ]);
-
-        } catch (\Exception $e) {
+        if (! $image || ! $image->is_active) {
             return response()->json([
                 'success' => false,
                 'message' => 'Image not found'
             ], 404);
         }
+
+        // Add full base64 with mime type prefix
+        $image->full_base64 = 'data:' . $image->image_mime_type . ';base64,' . $image->image_data;
+
+        return response()->json([
+            'success' => true,
+            'data' => $image
+        ]);
     }
 
     /**
      * Delete image
      */
-    public function deleteImage($id)
+    public function deleteImage($id): JsonResponse
     {
         try {
-            $image = InspectionImage::findOrFail($id);
+            $image = InspectionImage::find($id);
 
-            if (!$image->is_active) {
+            if (! $image) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Image not found'
+                ], 404);
+            }
+
+            if (! $image->is_active) {
                 return response()->json([
                     'success' => false,
                     'message' => 'Image already deleted'
@@ -457,10 +485,12 @@ class InspectionImageController extends Controller
                 ]
             ]);
 
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
+            Log::error('deleteImage error', ['exception' => $e]);
+
             return response()->json([
                 'success' => false,
-                'message' => 'Failed to delete image: ' . $e->getMessage()
+                'message' => 'Failed to delete image'
             ], 500);
         }
     }
@@ -468,7 +498,7 @@ class InspectionImageController extends Controller
     /**
      * Delete all images by inspection
      */
-    public function deleteByInspection($inspectionId)
+    public function deleteByInspection($inspectionId): JsonResponse
     {
         try {
             $count = InspectionImage::where('inspection_id', $inspectionId)
@@ -488,12 +518,109 @@ class InspectionImageController extends Controller
                 'data' => ['deleted_count' => $count]
             ]);
 
-        } catch (\Exception $e) {
+        } catch (\Throwable $e) {
+            Log::error('deleteByInspection error', ['exception' => $e]);
+
             return response()->json([
                 'success' => false,
                 'message' => 'Failed to delete images'
             ], 500);
         }
+    }
+
+    /**
+     * Shared list response: every column except image_data, paginated, with an
+     * image_url pointing at the single-blob endpoint.
+     */
+    private function paginatedList(Builder $query, Request $request): JsonResponse
+    {
+        /** @var LengthAwarePaginator $paginator */
+        $paginator = $query->select(InspectionImage::LIST_COLUMNS)
+            ->orderBy('inspection_date', 'desc')
+            ->orderBy('id', 'desc')
+            ->paginate($this->perPage($request));
+
+        $data = collect($paginator->items())
+            ->map(function (InspectionImage $image) {
+                $row = $image->toArray();
+                $row['image_url'] = url('/api/inspection-images/' . $image->id);
+
+                return $row;
+            })
+            ->all();
+
+        return response()->json([
+            'success' => true,
+            'data' => $data,
+            'meta' => [
+                'current_page' => $paginator->currentPage(),
+                'last_page' => $paginator->lastPage(),
+                'total' => $paginator->total(),
+                'per_page' => $paginator->perPage(),
+            ],
+        ], 200);
+    }
+
+    /**
+     * Clamped to 1..100 -- paginate(0) divides by zero in lastPage().
+     */
+    private function perPage(Request $request): int
+    {
+        $requested = (int) $request->input('per_page', self::DEFAULT_PER_PAGE);
+
+        return max(1, min($requested, self::MAX_PER_PAGE));
+    }
+
+    private function resolveInspectionDate($value): Carbon
+    {
+        if ($value === null || $value === '') {
+            return Carbon::now();
+        }
+
+        // Already validated as `date`, so parse cannot realistically throw --
+        // but a bad value must not cost us the upload.
+        try {
+            return Carbon::parse($value);
+        } catch (\Throwable $e) {
+            return Carbon::now();
+        }
+    }
+
+    /**
+     * The client reports similarity as 0..1; the column is numeric(5,2), and
+     * every stored value so far has been a percentage.
+     */
+    private function scaleClientConfidence($value): ?float
+    {
+        if ($value === null || $value === '' || ! is_numeric($value)) {
+            return null;
+        }
+
+        return round(((float) $value) * 100, 2);
+    }
+
+    /**
+     * Claude answers with "high"/"medium"/"low". That cannot go into a
+     * numeric(5,2) column, and trying threw a 22P02 invalid_text_representation
+     * mid-insert. Keep only a genuinely numeric confidence.
+     */
+    private function numericConfidence(?array $detectionResult): ?float
+    {
+        $confidence = $detectionResult['details']['confidence']
+            ?? $detectionResult['confidence']
+            ?? null;
+
+        return is_numeric($confidence) ? round((float) $confidence, 2) : null;
+    }
+
+    /**
+     * Server-side Claude detection is opt-in twice over: the deployment has to
+     * enable it (VIQ_SERVER_DETECTION) and the request has to ask for it.
+     */
+    private function serverDetectionEnabled(Request $request): bool
+    {
+        return (bool) config('services.viq.server_detection')
+            && $request->boolean('enable_detection');
     }
 
     /**
@@ -534,6 +661,16 @@ class InspectionImageController extends Controller
     private function detectAndValidateImageLocation($submittedBase64, $inspectionLocation)
     {
         try {
+            $apiKey = config('services.anthropic.key');
+
+            if (empty($apiKey)) {
+                return [
+                    'success' => true, // fail-open
+                    'message' => 'Validation not configured; image accepted without validation.',
+                    'details' => null
+                ];
+            }
+
             $referencePath = $this->findReferenceImage($inspectionLocation);
 
             // Walang reference image na nahanap -> huwag i-block ang upload
@@ -550,7 +687,7 @@ class InspectionImageController extends Controller
             $refMime = $refExt === 'png' ? 'image/png' : 'image/jpeg';
 
             $response = Http::timeout(30)->withHeaders([
-                'x-api-key' => env('ANTHROPIC_API_KEY'),
+                'x-api-key' => $apiKey,
                 'anthropic-version' => '2023-06-01',
                 'content-type' => 'application/json',
             ])->post('https://api.anthropic.com/v1/messages', [
@@ -629,8 +766,10 @@ class InspectionImageController extends Controller
 
         // Check if string contains base64 data
         if (preg_match('/^data:image\/(\w+);base64,/', $base64String, $matches)) {
-            $mimeType = $matches[0];
-            $extension = $matches[1];
+            $extension = strtolower($matches[1]);
+            // $matches[0] is the whole "data:image/png;base64," prefix -- that
+            // was what used to end up in image_mime_type.
+            $mimeType = 'image/' . $extension;
             $base64Data = substr($base64String, strpos($base64String, ',') + 1);
         } else {
             // Assume raw base64 string
