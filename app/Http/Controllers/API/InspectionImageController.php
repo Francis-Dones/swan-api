@@ -69,6 +69,11 @@ class InspectionImageController extends Controller
                 ], 422);
             }
 
+            // Crew are pinned to their own vessel; the claimed vessel_name is
+            // discarded. Resolved before any image work so an unassigned crew
+            // account is refused early.
+            $vesselName = $this->effectiveVesselName($request);
+
             // Check if image is empty or invalid
             if (empty($request->image) || $request->image == 'data:image/jpeg;base64,...') {
                 return response()->json([
@@ -125,7 +130,7 @@ class InspectionImageController extends Controller
             // Create record
             $inspectionImage = InspectionImage::create([
                 'vessel_id' => $request->vessel_id,
-                'vessel_name' => $request->vessel_name,
+                'vessel_name' => $vesselName,
                 'inspection_id' => $request->inspection_id,
                 'image_name' => $request->image_name ?? $imageData['filename'],
                 'image_data' => $imageData['base64'],
@@ -150,6 +155,11 @@ class InspectionImageController extends Controller
             ], 201);
 
         } catch (\Throwable $e) {
+            // A deliberate 403 (crew with no vessel) is not an error to swallow.
+            if ($e instanceof HttpExceptionInterface) {
+                throw $e;
+            }
+
             Log::error('storeBase64Image error', ['exception' => $e]);
 
             return response()->json([
@@ -200,12 +210,17 @@ class InspectionImageController extends Controller
             $failedImages = [];
             $detectionEnabled = $this->serverDetectionEnabled($request);
 
+            // Crew are pinned to their own vessel; the claimed vessel_name is
+            // discarded. Resolved before the transaction so an unassigned crew
+            // account is refused early.
+            $vesselName = $this->effectiveVesselName($request);
+
             // One inspection date for the whole group.
             $inspectionDate = $this->resolveInspectionDate($request->input('inspection_date'));
 
             // Atomic: a driver-level failure part way through the loop must not
             // leave half a group inserted.
-            DB::transaction(function () use ($request, $detectionEnabled, $inspectionDate, &$uploadedImages, &$failedImages) {
+            DB::transaction(function () use ($request, $detectionEnabled, $inspectionDate, $vesselName, &$uploadedImages, &$failedImages) {
                 foreach ($request->images as $index => $imageItem) {
                     // Check if image field is empty
                     if (empty($imageItem['image']) || $imageItem['image'] == 'data:image/jpeg;base64,...') {
@@ -262,7 +277,7 @@ class InspectionImageController extends Controller
 
                         $inspectionImage = InspectionImage::create([
                             'vessel_id' => $request->vessel_id,
-                            'vessel_name' => $request->vessel_name,
+                            'vessel_name' => $vesselName,
                             'inspection_id' => $request->inspection_id,
                             'image_name' => $imageItem['image_name'] ?? $imageData['filename'],
                             'image_data' => $imageData['base64'],
@@ -344,6 +359,10 @@ class InspectionImageController extends Controller
             ], 201);
 
         } catch (\Throwable $e) {
+            if ($e instanceof HttpExceptionInterface) {
+                throw $e;
+            }
+
             Log::error('uploadGroupImages error', ['exception' => $e]);
 
             return response()->json([
@@ -614,6 +633,30 @@ class InspectionImageController extends Controller
         $requested = (int) $request->input('per_page', self::DEFAULT_PER_PAGE);
 
         return max(1, min($requested, self::MAX_PER_PAGE));
+    }
+
+    /**
+     * The vessel_name an upload must be stored under.
+     *
+     * Crew are pinned to their own vessel: any client-supplied vessel_name (or
+     * vessel_id) is overridden, so a crew token cannot plant forged "match"
+     * evidence into another vessel. A crew account with no vessel is a 403.
+     * Shore may store under any vessel_name they send (including null).
+     *
+     * vessel_id is left as the client sends it: the schema has no account->
+     * vessel_id mapping (there is no vessels table; users carry only
+     * vessel_name), and every scoped read path keys on vessel_name, so
+     * vessel_id is client-advisory and not a scoping boundary.
+     */
+    private function effectiveVesselName(Request $request): ?string
+    {
+        $user = $request->user();
+
+        if (VesselScope::isShore($user)) {
+            return $request->input('vessel_name');
+        }
+
+        return VesselScope::crewVessel($user);
     }
 
     /**

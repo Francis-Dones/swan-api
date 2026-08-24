@@ -277,6 +277,60 @@ class VesselAccessControlTest extends TestCase
         $this->getJson("/api/inspection-images/{$imageB->id}")->assertStatus(200);
     }
 
+    /** A 1x1 PNG data URI -- small enough to upload in a test. */
+    private const TINY_PNG = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYPhfDwAChwGA60e6kgAAAABJRU5ErkJggg==';
+
+    public function test_crew_upload_is_stored_under_its_own_vessel(): void
+    {
+        Sanctum::actingAs($this->crew('VESSEL A'));
+
+        // Client forges VESSEL B; the row must land under VESSEL A.
+        $id = $this->postJson('/api/inspection-images/upload', [
+            'vessel_id' => 999,
+            'vessel_name' => 'VESSEL B',
+            'inspection_id' => 'INS-FORGE',
+            'image' => self::TINY_PNG,
+        ])->assertStatus(201)->json('data.id');
+
+        $this->assertDatabaseHas('inspection_images', ['id' => $id, 'vessel_name' => 'VESSEL A']);
+        $this->assertDatabaseMissing('inspection_images', ['id' => $id, 'vessel_name' => 'VESSEL B']);
+    }
+
+    public function test_crew_group_upload_is_stored_under_its_own_vessel(): void
+    {
+        Sanctum::actingAs($this->crew('VESSEL A'));
+
+        $this->postJson('/api/inspection-images/upload-group', [
+            'vessel_id' => 999,
+            'vessel_name' => 'VESSEL B',
+            'inspection_id' => 'INS-GROUP-FORGE',
+            'images' => [['image' => self::TINY_PNG]],
+        ])->assertStatus(201);
+
+        $this->assertDatabaseHas('inspection_images', [
+            'inspection_id' => 'INS-GROUP-FORGE',
+            'vessel_name' => 'VESSEL A',
+        ]);
+        $this->assertDatabaseMissing('inspection_images', [
+            'inspection_id' => 'INS-GROUP-FORGE',
+            'vessel_name' => 'VESSEL B',
+        ]);
+    }
+
+    public function test_shore_upload_may_target_any_vessel(): void
+    {
+        Sanctum::actingAs($this->shore());
+
+        $id = $this->postJson('/api/inspection-images/upload', [
+            'vessel_id' => 42,
+            'vessel_name' => 'VESSEL B',
+            'inspection_id' => 'INS-SHORE',
+            'image' => self::TINY_PNG,
+        ])->assertStatus(201)->json('data.id');
+
+        $this->assertDatabaseHas('inspection_images', ['id' => $id, 'vessel_name' => 'VESSEL B']);
+    }
+
     // ---------------------------------------------------------------------
     // Finding 1 -- VIQ answers
     // ---------------------------------------------------------------------
