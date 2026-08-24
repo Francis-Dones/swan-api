@@ -88,6 +88,11 @@ Route::middleware(['auth:sanctum', 'throttle:120,1'])->group(function () {
         // Base64 blob uploads -- tighter ceiling than the group default.
         Route::post('/upload', [InspectionImageController::class, 'storeBase64Image'])->middleware('throttle:30,1');
         Route::post('/upload-group', [InspectionImageController::class, 'uploadGroupImages'])->middleware('throttle:30,1');
+
+        // List images the caller may see (shore = all, crew = own), optional ?vessel_name= filter.
+        // Declared before /{id} so the literal segments are not parsed as an id.
+        Route::get('/', [InspectionImageController::class, 'index']);
+        Route::get('/vessels', [InspectionImageController::class, 'vesselNames']);
         Route::get('/vessel/{vesselId}', [InspectionImageController::class, 'getByVessel']);
 
         // The only endpoint that returns the base64 blob.

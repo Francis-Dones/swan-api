@@ -443,6 +443,76 @@ class InspectionImageController extends Controller
     /**
      * Get all images by vessel, optionally narrowed by ?vessel_name=.
      */
+    /**
+     * List images the caller may see, keyed on vessel_name (the real identity --
+     * vessel_id is a dead column, all rows carry 1 and there is no vessels table).
+     * Shore sees all; crew is scoped to their own vessel. Optional ?vessel_name=.
+     */
+    public function index(Request $request): JsonResponse
+    {
+        try {
+            $query = InspectionImage::where('is_active', true);
+
+            $vesselName = $request->input('vessel_name');
+            if (is_string($vesselName) && trim($vesselName) !== '') {
+                $query->where('vessel_name', trim($vesselName));
+            }
+
+            $this->scopeToVessel($query, $request);
+
+            return $this->paginatedList($query, $request);
+
+        } catch (\Throwable $e) {
+            if ($e instanceof HttpExceptionInterface) {
+                throw $e;
+            }
+
+            Log::error('inspection images index error', ['exception' => $e]);
+
+            return response()->json([
+                'success' => false,
+                'message' => 'Failed to fetch images'
+            ], 500);
+        }
+    }
+
+    /**
+     * Distinct vessel_name values present in inspection_images, for the portal's
+     * image vessel picker. Scoped: shore sees all, crew only its own.
+     */
+    public function vesselNames(Request $request): JsonResponse
+    {
+        try {
+            $query = InspectionImage::where('is_active', true)
+                ->whereNotNull('vessel_name')
+                ->where('vessel_name', '!=', '');
+
+            $this->scopeToVessel($query, $request);
+
+            $names = $query->distinct()
+                ->orderBy('vessel_name')
+                ->pluck('vessel_name')
+                ->values();
+
+            return response()->json([
+                'success' => true,
+                'data' => $names,
+            ], 200);
+
+        } catch (\Throwable $e) {
+            if ($e instanceof HttpExceptionInterface) {
+                throw $e;
+            }
+
+            Log::error('inspection images vesselNames error', ['exception' => $e]);
+
+            return response()->json([
+                'success' => false,
+                'message' => 'Failed to fetch vessels'
+            ], 500);
+        }
+    }
+
     public function getByVessel($vesselId, Request $request): JsonResponse
     {
         try {
