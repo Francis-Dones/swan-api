@@ -124,14 +124,377 @@ class InspectionImageController extends Controller
         }
     }
 
-    /* ============================================================
-     * =====>  PASTE MO DITO YUNG IBANG EXISTING METHODS MO  <=====
-     * ============================================================
-     * Hal: storeMultipleImages(), listImages(), deleteImages(), atbp.
-     * Ito yung mga method na nawawala/na-cut sa content na naipasa
-     * mo sa akin. I-copy paste mo lang sila DITO, sa pagitan ng
-     * comment block na ito, para kumpleto na yung file.
-     * ============================================================ */
+    /**
+     * Upload multiple images (Group Inspection)
+     */
+    public function uploadGroupImages(Request $request)
+    {
+        try {
+            // Check if request has data
+            if ($request->isMethod('post') && empty($request->all())) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'No data received. Please provide images data.'
+                ], 400);
+            }
+
+            $validator = Validator::make($request->all(), [
+                'vessel_id' => 'required|integer',
+                'vessel_name' => 'nullable|string|max:255',  // ADDED
+                'inspection_id' => 'required|string|max:50',
+                'images' => 'required|array|min:1',
+                'images.*.image' => 'required|string',
+                'images.*.image_name' => 'nullable|string|max:255',
+                'images.*.inspection_type' => 'nullable|string|max:100',
+                'images.*.inspection_location' => 'nullable|string|max:255',
+                'images.*.remarks' => 'nullable|string',
+                'inspector_name' => 'nullable|string|max:150',
+                'enable_detection' => 'nullable|boolean'
+            ]);
+
+            if ($validator->fails()) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Validation failed',
+                    'errors' => $validator->errors()
+                ], 422);
+            }
+
+            // Check if images array is empty
+            if (empty($request->images) || count($request->images) == 0) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'No images provided. Please provide at least one image.'
+                ], 400);
+            }
+
+            $uploadedImages = [];
+            $failedImages = [];
+            $detectionEnabled = $request->enable_detection !== false;
+
+            foreach ($request->images as $index => $imageItem) {
+                // Check if image field is empty
+                if (empty($imageItem['image']) || $imageItem['image'] == 'data:image/jpeg;base64,...') {
+                    $failedImages[] = [
+                        'index' => $index,
+                        'image_name' => $imageItem['image_name'] ?? 'unknown',
+                        'error' => 'Empty or invalid image data'
+                    ];
+                    continue;
+                }
+
+                try {
+                    $imageData = $this->processBase64Image($imageItem['image']);
+
+                    if (!$imageData) {
+                        $failedImages[] = [
+                            'index' => $index,
+                            'image_name' => $imageItem['image_name'] ?? 'unknown',
+                            'error' => 'Invalid base64 image format'
+                        ];
+                        continue;
+                    }
+
+                    // Check image size limit
+                    if ($imageData['size'] > 10 * 1024 * 1024) {
+                        $failedImages[] = [
+                            'index' => $index,
+                            'image_name' => $imageItem['image_name'] ?? $imageData['filename'],
+                            'error' => 'Image size exceeds 10MB limit'
+                        ];
+                        continue;
+                    }
+
+                    // Object Detection for each image if location specified
+                    $detectionResult = null;
+                    $inspectionLocation = $imageItem['inspection_location'] ?? $request->inspection_location ?? null;
+
+                    if ($detectionEnabled && $inspectionLocation) {
+                        $detectionResult = $this->detectAndValidateImageLocation(
+                            $imageData['base64'],
+                            $inspectionLocation
+                        );
+
+                        if (!$detectionResult['success']) {
+                            $failedImages[] = [
+                                'index' => $index,
+                                'image_name' => $imageItem['image_name'] ?? $imageData['filename'],
+                                'error' => 'Detection failed: ' . $detectionResult['message'],
+                                'detection_details' => $detectionResult['details']
+                            ];
+                            continue;
+                        }
+                    }
+
+                    $inspectionImage = InspectionImage::create([
+                        'vessel_id' => $request->vessel_id,
+                        'vessel_name' => $request->vessel_name,  // ADDED
+                        'inspection_id' => $request->inspection_id,
+                        'image_name' => $imageItem['image_name'] ?? $imageData['filename'],
+                        'image_data' => $imageData['base64'],
+                        'image_mime_type' => $imageData['mime_type'],
+                        'image_size' => $imageData['size'],
+                        'inspection_type' => $imageItem['inspection_type'] ?? $request->inspection_type,
+                        'inspection_location' => $inspectionLocation,
+                        'inspector_name' => $request->inspector_name,
+                        'remarks' => $imageItem['remarks'] ?? null,
+                        'inspection_date' => now(),
+                        'detection_status' => $detectionResult ? ($detectionResult['success'] ? 'passed' : 'failed') : null,
+                        'detection_confidence' => $detectionResult['confidence'] ?? null
+                    ]);
+
+                    $uploadedImages[] = [
+                        'id' => $inspectionImage->id,
+                        'vessel_name' => $inspectionImage->vessel_name,  // ADDED
+                        'image_name' => $inspectionImage->image_name,
+                        'image_size' => $inspectionImage->image_size,
+                        'detection' => $detectionResult ? 'passed' : 'not_applicable'
+                    ];
+
+                } catch (\Exception $e) {
+                    $failedImages[] = [
+                        'index' => $index,
+                        'image_name' => $imageItem['image_name'] ?? 'unknown',
+                        'error' => $e->getMessage()
+                    ];
+                }
+            }
+
+            // Return response based on upload results
+            if (count($uploadedImages) == 0 && count($failedImages) > 0) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'All images failed to upload',
+                    'data' => [
+                        'total_uploaded' => 0,
+                        'total_failed' => count($failedImages),
+                        'failed_images' => $failedImages
+                    ]
+                ], 400);
+            }
+
+            if (count($uploadedImages) > 0 && count($failedImages) > 0) {
+                return response()->json([
+                    'success' => true,
+                    'message' => "Partially uploaded: " . count($uploadedImages) . " succeeded, " . count($failedImages) . " failed",
+                    'data' => [
+                        'total_uploaded' => count($uploadedImages),
+                        'total_failed' => count($failedImages),
+                        'uploaded_images' => $uploadedImages,
+                        'failed_images' => $failedImages
+                    ]
+                ], 207);
+            }
+
+            return response()->json([
+                'success' => true,
+                'message' => "Successfully uploaded " . count($uploadedImages) . " images",
+                'data' => [
+                    'total_uploaded' => count($uploadedImages),
+                    'total_failed' => 0,
+                    'uploaded_images' => $uploadedImages,
+                    'failed_images' => []
+                ]
+            ], 201);
+
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Failed to upload: ' . $e->getMessage()
+            ], 500);
+        }
+    }
+
+    /**
+     * Check if inspection has images
+     */
+    public function hasImages($inspectionId)
+    {
+        try {
+            $count = InspectionImage::where('inspection_id', $inspectionId)
+                ->where('is_active', true)
+                ->count();
+
+            return response()->json([
+                'success' => true,
+                'has_images' => $count > 0,
+                'total_images' => $count
+            ]);
+
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Failed to check images'
+            ], 500);
+        }
+    }
+
+    /**
+     * Get images by inspection with pagination
+     */
+    public function getByInspection($inspectionId, Request $request)
+    {
+        try {
+            $perPage = $request->get('per_page', 15);
+
+            $images = InspectionImage::where('inspection_id', $inspectionId)
+                ->where('is_active', true)
+                ->orderBy('inspection_date', 'desc')
+                ->paginate($perPage);
+
+            if ($images->isEmpty()) {
+                return response()->json([
+                    'success' => true,
+                    'message' => 'No images found for this inspection',
+                    'data' => [],
+                    'total' => 0
+                ]);
+            }
+
+            return response()->json([
+                'success' => true,
+                'data' => $images,
+                'total' => $images->total()
+            ]);
+
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Failed to fetch images'
+            ], 500);
+        }
+    }
+
+    /**
+     * Get all images by vessel
+     */
+    public function getByVessel($vesselId)
+    {
+        try {
+            $images = InspectionImage::where('vessel_id', $vesselId)
+                ->where('is_active', true)
+                ->orderBy('inspection_date', 'desc')
+                ->get();
+
+            if ($images->isEmpty()) {
+                return response()->json([
+                    'success' => true,
+                    'message' => 'No images found for this vessel',
+                    'count' => 0,
+                    'data' => []
+                ]);
+            }
+
+            return response()->json([
+                'success' => true,
+                'count' => $images->count(),
+                'data' => $images
+            ]);
+
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Failed to fetch images'
+            ], 500);
+        }
+    }
+
+    /**
+     * Get image with full base64 data
+     */
+    public function getImage($id)
+    {
+        try {
+            $image = InspectionImage::findOrFail($id);
+
+            if (!$image->is_active) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Image not found or已被删除'
+                ], 404);
+            }
+
+            // Add full base64 with mime type prefix
+            $image->full_base64 = 'data:' . $image->image_mime_type . ';base64,' . $image->image_data;
+
+            return response()->json([
+                'success' => true,
+                'data' => $image
+            ]);
+
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Image not found'
+            ], 404);
+        }
+    }
+
+    /**
+     * Delete image
+     */
+    public function deleteImage($id)
+    {
+        try {
+            $image = InspectionImage::findOrFail($id);
+
+            if (!$image->is_active) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'Image already deleted'
+                ], 400);
+            }
+
+            $image->is_active = false;
+            $image->save();
+
+            return response()->json([
+                'success' => true,
+                'message' => 'Image deleted successfully',
+                'data' => [
+                    'id' => $image->id,
+                    'image_name' => $image->image_name
+                ]
+            ]);
+
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Failed to delete image: ' . $e->getMessage()
+            ], 500);
+        }
+    }
+
+    /**
+     * Delete all images by inspection
+     */
+    public function deleteByInspection($inspectionId)
+    {
+        try {
+            $count = InspectionImage::where('inspection_id', $inspectionId)
+                ->where('is_active', true)
+                ->update(['is_active' => false]);
+
+            if ($count == 0) {
+                return response()->json([
+                    'success' => false,
+                    'message' => 'No active images found for this inspection'
+                ], 404);
+            }
+
+            return response()->json([
+                'success' => true,
+                'message' => "Deleted {$count} images successfully",
+                'data' => ['deleted_count' => $count]
+            ]);
+
+        } catch (\Exception $e) {
+            return response()->json([
+                'success' => false,
+                'message' => 'Failed to delete images'
+            ], 500);
+        }
+    }
 
     /**
      * Find reference image in database/vesselImages matching the inspection location
