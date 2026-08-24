@@ -356,12 +356,18 @@ class InspectionImageController extends Controller
     /**
      * Check if inspection has images
      */
-    public function hasImages($inspectionId): JsonResponse
+    public function hasImages(Request $request, $inspectionId): JsonResponse
     {
         try {
-            $count = InspectionImage::where('inspection_id', $inspectionId)
-                ->where('is_active', true)
-                ->count();
+            $query = InspectionImage::where('inspection_id', $inspectionId)
+                ->where('is_active', true);
+
+            // Crew only see their own vessel: an inspection id belonging to
+            // another vessel simply counts zero, the same empty treatment the
+            // other image endpoints give.
+            $this->scopeToVessel($query, $request);
+
+            $count = $query->count();
 
             return response()->json([
                 'success' => true,
@@ -370,6 +376,10 @@ class InspectionImageController extends Controller
             ]);
 
         } catch (\Throwable $e) {
+            if ($e instanceof HttpExceptionInterface) {
+                throw $e;
+            }
+
             Log::error('hasImages error', ['exception' => $e]);
 
             return response()->json([

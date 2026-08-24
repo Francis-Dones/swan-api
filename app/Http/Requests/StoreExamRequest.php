@@ -2,14 +2,21 @@
 
 namespace App\Http\Requests;
 
+use App\Http\Requests\Concerns\BindsVesselToUser;
 use Illuminate\Foundation\Http\FormRequest;
 
 /**
  * Extracted verbatim from TbExamController@store's inline Validator::make.
  * Rules are unchanged -- deliberately not tightened.
+ *
+ * BindsVesselToUser pins vessel_name to the account before validation: crew
+ * cannot create an exam tagged to another vessel (transparent to the Flutter
+ * client, which sends its own vessel anyway); shore may set any vessel_name.
  */
 class StoreExamRequest extends FormRequest
 {
+    use BindsVesselToUser;
+
     public function authorize(): bool
     {
         // Route-level: the whole /exams group sits behind auth:sanctum.

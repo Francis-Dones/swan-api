@@ -156,6 +156,40 @@ class VesselAccessControlTest extends TestCase
         ]);
     }
 
+    public function test_crew_cannot_store_an_exam_for_another_vessel(): void
+    {
+        Sanctum::actingAs($this->crew('VESSEL A'));
+
+        // Client claims VESSEL B; the exam must be stored under VESSEL A.
+        $this->postJson('/api/exams', [
+            'exam_id' => 'CQ-STORE-1',
+            'vessel_name' => 'VESSEL B',
+            'person_in_charge' => 'Master',
+            'submitted_by' => 'crew',
+            'email' => 'c@example.test',
+            'answers' => ['1.1' => 'Yes'],
+        ])->assertStatus(201);
+
+        $this->assertDatabaseHas('tb_exam', ['exam_id' => 'CQ-STORE-1', 'vessel_name' => 'VESSEL A']);
+        $this->assertDatabaseMissing('tb_exam', ['exam_id' => 'CQ-STORE-1', 'vessel_name' => 'VESSEL B']);
+    }
+
+    public function test_shore_can_store_an_exam_for_any_vessel(): void
+    {
+        Sanctum::actingAs($this->shore());
+
+        $this->postJson('/api/exams', [
+            'exam_id' => 'CQ-STORE-2',
+            'vessel_name' => 'VESSEL B',
+            'person_in_charge' => 'Master',
+            'submitted_by' => 'shore',
+            'email' => 's@example.test',
+            'answers' => ['1.1' => 'Yes'],
+        ])->assertStatus(201);
+
+        $this->assertDatabaseHas('tb_exam', ['exam_id' => 'CQ-STORE-2', 'vessel_name' => 'VESSEL B']);
+    }
+
     public function test_shore_can_read_any_vessels_exam(): void
     {
         $examB = $this->makeExam('VESSEL B');
@@ -212,6 +246,27 @@ class VesselAccessControlTest extends TestCase
         $res = $this->getJson('/api/inspection-images/inspection/SHARED')->assertStatus(200);
         $this->assertSame(1, $res->json('meta.total'));
         $this->assertSame('VESSEL A', $res->json('data.0.vessel_name'));
+    }
+
+    public function test_crew_cannot_probe_another_vessels_has_images(): void
+    {
+        $this->makeImage('VESSEL B', 2, 'SHARED');
+        Sanctum::actingAs($this->crew('VESSEL A'));
+
+        // Another vessel's inspection reads as empty for crew.
+        $this->getJson('/api/inspection-images/check/SHARED')
+            ->assertStatus(200)
+            ->assertJson(['success' => true, 'has_images' => false, 'total_images' => 0]);
+    }
+
+    public function test_crew_has_images_sees_its_own_vessel(): void
+    {
+        $this->makeImage('VESSEL A', 1, 'OWN');
+        Sanctum::actingAs($this->crew('VESSEL A'));
+
+        $this->getJson('/api/inspection-images/check/OWN')
+            ->assertStatus(200)
+            ->assertJson(['success' => true, 'has_images' => true, 'total_images' => 1]);
     }
 
     public function test_shore_can_read_any_vessels_image(): void
