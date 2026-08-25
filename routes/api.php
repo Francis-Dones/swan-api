@@ -2,6 +2,7 @@
 
 use Illuminate\Support\Facades\Route;
 use App\Http\Controllers\Auth\LoginController;
+use App\Http\Controllers\API\DrillSubmissionController;
 use App\Http\Controllers\API\ExamReviewController;
 use App\Http\Controllers\API\InspectionImageController;
 use App\Http\Controllers\API\VesselController;
@@ -111,6 +112,16 @@ Route::middleware(['auth:sanctum', 'throttle:120,1'])->group(function () {
         Route::post('/', [DrillQuestionController::class, 'store']);
         Route::put('/{id}', [DrillQuestionController::class, 'update']);
         Route::delete('/{id}', [DrillQuestionController::class, 'destroy']);
+    });
+
+    // ---- SIRE Readiness Drill submissions ----------------------------------
+    // Results only -- the rank-based practice quiz's question bank is
+    // bundled client-side (app + portal) and never touches the API.
+    Route::prefix('drill-submissions')->group(function () {
+        Route::get('/', [DrillSubmissionController::class, 'index']);
+        Route::post('/', [DrillSubmissionController::class, 'store']);
+        // Literal routes above are declared first so /{id} does not swallow them.
+        Route::get('/{id}', [DrillSubmissionController::class, 'show']);
     });
 
 });
