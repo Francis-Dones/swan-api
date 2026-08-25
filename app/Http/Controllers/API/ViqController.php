@@ -14,6 +14,7 @@ use App\Support\PicMatcher;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Http\Request;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Collection;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Log;
@@ -138,9 +139,10 @@ class ViqController extends Controller
         $pic = $request->personInCharge();
         $answers = $request->answersPayload();
         $username = (string) $request->user()->username;
+        $answeredAt = $request->answeredAt();
 
         try {
-            $conflicts = $this->persistAnswers($vessel, $pic, $username, $answers);
+            $conflicts = $this->persistAnswers($vessel, $pic, $username, $answers, $answeredAt);
         } catch (QueryException $e) {
             if (! $this->isConcurrencyFailure($e)) {
                 return $this->failed($e, 'Failed to save answers');
@@ -157,7 +159,7 @@ class ViqController extends Controller
             ]);
 
             try {
-                $conflicts = $this->persistAnswers($vessel, $pic, $username, $answers);
+                $conflicts = $this->persistAnswers($vessel, $pic, $username, $answers, $answeredAt);
             } catch (QueryException $retry) {
                 if (! $this->isConcurrencyFailure($retry)) {
                     return $this->failed($retry, 'Failed to save answers');
@@ -228,7 +230,9 @@ class ViqController extends Controller
                     $exam = $this->createExam([
                         'vessel_name' => $vessel,
                         'person_in_charge' => (string) $pic,
-                        'submitted_date' => now(),
+                        // The client's original submission time when it sent
+                        // one (offline sync); server time otherwise.
+                        'submitted_date' => $request->submittedDate() ?? now(),
                         'submitted_by' => (string) $request->input('submitted_by'),
                         'email' => (string) $request->input('email'),
                         'answers' => $this->answersJson($rows),
@@ -282,9 +286,14 @@ class ViqController extends Controller
      * @param  array<string, array{answer: string, remarks: string|null}>  $answers
      * @return list<array{question_id: string, existing_answer: string, existing_pic: string}>
      */
-    private function persistAnswers(string $vessel, string $pic, string $username, array $answers): array
-    {
-        return DB::transaction(function () use ($vessel, $pic, $username, $answers) {
+    private function persistAnswers(
+        string $vessel,
+        string $pic,
+        string $username,
+        array $answers,
+        ?Carbon $answeredAt = null
+    ): array {
+        return DB::transaction(function () use ($vessel, $pic, $username, $answers, $answeredAt) {
             // Locked up front, in question_id order: the conflict this reports
             // has to be the same row the write below replaces, and a shared
             // lock order is what stops two overlapping saves deadlocking.
@@ -298,7 +307,9 @@ class ViqController extends Controller
                 ->keyBy('question_id');
 
             $conflicts = [];
-            $now = now();
+            // The client's original answer time when it sent one (offline
+            // capture synced later); server time otherwise.
+            $now = $answeredAt ?? now();
 
             foreach ($answers as $questionId => $entry) {
                 $prior = $existing->get($questionId);

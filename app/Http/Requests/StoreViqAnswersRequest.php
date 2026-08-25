@@ -5,6 +5,7 @@ namespace App\Http\Requests;
 use App\Http\Requests\Concerns\BindsVesselToUser;
 use Illuminate\Contracts\Validation\Validator;
 use Illuminate\Foundation\Http\FormRequest;
+use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\DB;
 
 /**
@@ -50,6 +51,10 @@ class StoreViqAnswersRequest extends FormRequest
             // would reach Postgres and blow up as a 500 instead of a 422.
             'person_in_charge' => ['required', 'string', 'max:120'],
             'answers' => ['required', 'array', 'min:1', 'max:'.self::MAX_ANSWERS],
+            // Offline-then-sync: the crew may have answered this section before
+            // the device had a connection. When sent, this is stored instead of
+            // now() so the questionnaire keeps the day it was actually answered.
+            'answered_at' => ['nullable', 'date'],
         ];
     }
 
@@ -172,5 +177,15 @@ class StoreViqAnswersRequest extends FormRequest
     public function personInCharge(): string
     {
         return trim((string) $this->input('person_in_charge'));
+    }
+
+    /**
+     * The client-supplied answer time, or null to keep the now() default.
+     */
+    public function answeredAt(): ?Carbon
+    {
+        $value = $this->input('answered_at');
+
+        return is_string($value) && $value !== '' ? Carbon::parse($value) : null;
     }
 }
