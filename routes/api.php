@@ -5,6 +5,7 @@ use App\Http\Controllers\Auth\LoginController;
 use App\Http\Controllers\API\DrillSubmissionController;
 use App\Http\Controllers\API\ExamReviewController;
 use App\Http\Controllers\API\InspectionImageController;
+use App\Http\Controllers\API\ModuleSettingController;
 use App\Http\Controllers\API\VesselController;
 use App\Http\Controllers\API\ViqController;
 use App\Http\Controllers\TbExamController;
@@ -49,6 +50,16 @@ Route::middleware(['auth:sanctum', 'throttle:120,1'])->group(function () {
 
     // ---- Vessel -----------------------------------------------------------
     Route::get('/vessel/current', [VesselController::class, 'current']);
+
+    // ---- Per-vessel module on/off switches ---------------------------------
+    // Shore/admin only: GET /all and POST. Crew may only GET their own vessel.
+    Route::prefix('module-settings')->group(function () {
+        // Literal, so it must precede the bare '/' the same way the other
+        // prefixed groups above put their literal routes first.
+        Route::get('/all', [ModuleSettingController::class, 'all']);
+        Route::get('/', [ModuleSettingController::class, 'index']);
+        Route::post('/', [ModuleSettingController::class, 'store']);
+    });
 
     // ---- VIQ questionnaire (shared per vessel) ----------------------------
     Route::prefix('viq')->group(function () {
