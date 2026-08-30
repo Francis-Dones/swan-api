@@ -52,6 +52,11 @@ class VesselAccessControlTest extends TestCase
         return $this->makeUser('SHORE HQ', 'admin');
     }
 
+    private function developer(): User
+    {
+        return $this->makeUser('SHORE HQ', 'developer');
+    }
+
     private function makeExam(string $vessel, array $overrides = []): TbExam
     {
         return TbExam::create(array_merge([
@@ -484,6 +489,24 @@ class VesselAccessControlTest extends TestCase
             'id' => $exam->id,
             'review_status' => 'approved',
             'reviewed_by' => $shore->username,
+        ]);
+    }
+
+    public function test_developer_can_approve_an_exam_review_too(): void
+    {
+        // Developer is a superset of shore for every admin-gated feature
+        // except module-settings -- exam review is one of them.
+        $exam = $this->makeExam('VESSEL A');
+        $developer = $this->developer();
+        Sanctum::actingAs($developer);
+
+        $this->postJson("/api/exams/{$exam->id}/review", ['action' => 'approve'])
+            ->assertStatus(200)->assertJson(['success' => true]);
+
+        $this->assertDatabaseHas('tb_exam', [
+            'id' => $exam->id,
+            'review_status' => 'approved',
+            'reviewed_by' => $developer->username,
         ]);
     }
 

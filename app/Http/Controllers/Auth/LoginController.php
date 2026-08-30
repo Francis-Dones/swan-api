@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Auth;
 
 use App\Http\Controllers\Controller;
 use App\Models\User;
+use App\Support\VesselScope;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Hash;
@@ -145,11 +146,13 @@ class LoginController extends Controller
 
     /**
      * The live schema has no is_admin column; authorisation is expressed by
-     * users.role (varchar, NOT NULL, default 'user').
+     * users.role (varchar, NOT NULL, default 'user'). Delegates to the
+     * shared shore/developer check in App\Support\VesselScope rather than a
+     * local literal, so a developer account passes these admin gates too.
      */
     private function isAdmin(?User $user): bool
     {
-        return $user !== null && $user->role === 'admin';
+        return VesselScope::isShore($user);
     }
 
     // ================= GET AUTHENTICATED USER =================

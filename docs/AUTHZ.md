@@ -1,15 +1,23 @@
-# Authorization model — crew vs shore
+# Authorization model — crew vs shore vs developer
 
-The API has exactly two kinds of account, distinguished by the `users.role`
+The API has three kinds of account, distinguished by the `users.role`
 column (varchar, `NOT NULL`, default `'user'`).
 
-| role value      | meaning | vessel access |
-| --------------- | ------- | ------------- |
-| `admin`         | **SHORE** / reviewer (the portal login) | unrestricted — every vessel |
-| anything else (`'user'`, …) | **CREW** (the mobile app) | scoped to the account's own `users.vessel_name` |
+| role value      | meaning | vessel access | module-settings admin |
+| --------------- | ------- | ------------- | ---------------------- |
+| `developer`     | **DEVELOPER** (owner/dev account) | unrestricted — every vessel | yes |
+| `admin`         | **SHORE** / reviewer (the portal login) | unrestricted — every vessel | **no** |
+| anything else (`'user'`, …) | **CREW** (the mobile app) | scoped to the account's own `users.vessel_name` | no |
 
-The single source of truth for this distinction is `User::isShore()`
-(`$this->role === 'admin'`), used through `App\Support\VesselScope`.
+The single source of truth for shore-vs-crew is `User::isShore()`
+(`$this->role === 'admin' || $this->role === 'developer'`), used through
+`App\Support\VesselScope::isShore()`. `developer` is a strict superset of
+`admin` for every shore-gated feature (exam review, drill-question writes,
+user management, drill-submissions scoping, etc.) — **except**
+module-settings, which is gated on the narrower `User::isDeveloper()`
+(`$this->role === 'developer'`) via `App\Support\VesselScope::isDeveloper()`.
+A shore (`admin`) account is refused there just like crew: module control is
+owner-only, not a general admin feature.
 
 ## Rules
 
@@ -20,20 +28,38 @@ The single source of truth for this distinction is `User::isShore()`
   a `403` (uniform envelope). Cross-vessel access to a specific row (exam or
   image id belonging to another vessel) returns **`404`**, not `403`, so the
   existence of the row is not leaked.
-- **Shore** (`role = 'admin'`) may pass an explicit `vessel_name` and see all
-  vessels; omit it and no vessel filter is applied. Shore-only actions (exam
-  review, drill-question writes) refuse a crew token with `403`.
+- **Shore** (`role = 'admin'`, and `developer`) may pass an explicit
+  `vessel_name` and see all vessels; omit it and no vessel filter is applied.
+  Shore-only actions (exam review, drill-question writes) refuse a crew token
+  with `403`.
+- **Developer** (`role = 'developer'`) passes every shore check above, plus
+  is the only role that may reach `GET /module-settings/all` and
+  `POST /module-settings` — an `admin` token is refused there with `403`,
+  same as crew.
 
 ## Where it is enforced
 
-- `App\Support\VesselScope` — `isShore()`, `crewVessel()` (403 when unassigned),
-  `bindRequiredVessel()`.
+- `App\Support\VesselScope` — `isShore()` (admin or developer),
+  `isDeveloper()` (developer only, module-settings), `crewVessel()` (403 when
+  unassigned), `bindRequiredVessel()`.
 - `App\Http\Requests\Concerns\BindsVesselToUser` — pins `vessel_name` to the
   account before validation on the VIQ requests.
 - `App\Http\Requests\Concerns\RequiresShore` — shore-only FormRequest gate
   (exam review, drill-question store/update), 403 in the uniform envelope.
+- `App\Http\Requests\Concerns\RequiresDeveloper` — developer-only FormRequest
+  gate (`POST /module-settings`), same 403 envelope; narrower than
+  `RequiresShore`.
 - Controllers (`TbExamController`, `InspectionImageController`) scope list
   queries and return `404` on cross-vessel row access for crew.
+
+## Promoting an account to developer
+
+There is no API endpoint that grants developer access. The database owner
+runs, on `db_swan`, exactly:
+
+```sql
+UPDATE users SET role = 'developer' WHERE username = '<owner_username>';
+```
 
 ## Promoting an account to shore
 

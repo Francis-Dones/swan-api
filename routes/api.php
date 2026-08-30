@@ -52,7 +52,8 @@ Route::middleware(['auth:sanctum', 'throttle:120,1'])->group(function () {
     Route::get('/vessel/current', [VesselController::class, 'current']);
 
     // ---- Per-vessel module on/off switches ---------------------------------
-    // Shore/admin only: GET /all and POST. Crew may only GET their own vessel.
+    // Developer only: GET /all and POST (a shore/admin account is refused
+    // here too). Crew may only GET their own vessel.
     Route::prefix('module-settings')->group(function () {
         // Literal, so it must precede the bare '/' the same way the other
         // prefixed groups above put their literal routes first.

@@ -18,9 +18,10 @@ use Illuminate\Support\Facades\Log;
  *
  * Modules: viq (VIQ questionnaire), vessel_photos (Vessel Photos), drill
  * (SIRE Readiness Drill). A vessel with no module_settings row is enabled
- * for every module by default -- absence never means "off". Shore/admin
- * toggles module state per vessel via POST; crew may only read their own
- * vessel's flags.
+ * for every module by default -- absence never means "off". Only a
+ * developer account (role='developer') may list or toggle module state --
+ * a shore ('admin') account is refused, same as crew; crew may only read
+ * their own vessel's flags via GET /module-settings.
  */
 class ModuleSettingController extends Controller
 {
@@ -46,7 +47,7 @@ class ModuleSettingController extends Controller
     }
 
     /**
-     * GET /api/module-settings/all (shore only)
+     * GET /api/module-settings/all (developer only)
      *
      * One row per vessel with all three flags, for the portal's control
      * panel. The vessel list is the union of every vessel the system knows
@@ -56,7 +57,7 @@ class ModuleSettingController extends Controller
      */
     public function all(Request $request): JsonResponse
     {
-        if (! VesselScope::isShore($request->user())) {
+        if (! VesselScope::isDeveloper($request->user())) {
             return response()->json([
                 'success' => false,
                 'message' => 'This action is unauthorized.',
@@ -89,7 +90,7 @@ class ModuleSettingController extends Controller
     }
 
     /**
-     * POST /api/module-settings (shore only)
+     * POST /api/module-settings (developer only, via StoreModuleSettingRequest)
      *
      * Upserts one module's flag for one vessel and returns the vessel's full
      * updated flags map, in the same shape as GET /module-settings.

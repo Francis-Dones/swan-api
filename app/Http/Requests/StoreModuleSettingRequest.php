@@ -2,23 +2,25 @@
 
 namespace App\Http\Requests;
 
-use App\Http\Requests\Concerns\RequiresShore;
+use App\Http\Requests\Concerns\RequiresDeveloper;
 use App\Models\ModuleSetting;
 use Illuminate\Foundation\Http\FormRequest;
 
 /**
- * POST /api/module-settings -- shore toggles one module on or off for one
- * vessel. Shore-only (RequiresShore): a crew token is refused with a 403.
+ * POST /api/module-settings -- developer toggles one module on or off for
+ * one vessel. Developer-only (RequiresDeveloper): a shore ('admin') or crew
+ * token is refused with a 403 -- module control is not a general shore
+ * feature.
  *
  * Body: {"vessel_name": "...", "module": "viq"|"vessel_photos"|"drill", "is_enabled": true}
  *
  * updated_by is NOT accepted from the body -- it was client-spoofable. It is
- * derived server-side from the authenticated shore account (see
+ * derived server-side from the authenticated developer account (see
  * updatedBy()), same reasoning as ReviewExamRequest::reviewedBy.
  */
 class StoreModuleSettingRequest extends FormRequest
 {
-    use RequiresShore;
+    use RequiresDeveloper;
 
     /**
      * @return array<string, mixed>

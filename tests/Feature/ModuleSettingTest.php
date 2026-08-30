@@ -10,8 +10,9 @@ use Laravel\Sanctum\Sanctum;
 use Tests\TestCase;
 
 /**
- * Per-vessel module on/off switches: default-enabled with no rows, shore
- * toggles, crew is pinned to its own vessel and refused write access.
+ * Per-vessel module on/off switches: default-enabled with no rows, developer
+ * toggles, shore (admin) and crew are both refused write/list access, crew
+ * is pinned to its own vessel for the plain GET.
  */
 class ModuleSettingTest extends TestCase
 {
@@ -45,6 +46,11 @@ class ModuleSettingTest extends TestCase
         return $this->makeUser('SHORE HQ', 'admin');
     }
 
+    private function developer(): User
+    {
+        return $this->makeUser('SHORE HQ', 'developer');
+    }
+
     // -----------------------------------------------------------------
     // GET /module-settings
     // -----------------------------------------------------------------
@@ -63,9 +69,9 @@ class ModuleSettingTest extends TestCase
             ]]);
     }
 
-    public function test_admin_toggle_viq_off_then_get_reflects_it(): void
+    public function test_developer_toggle_viq_off_then_get_reflects_it(): void
     {
-        Sanctum::actingAs($this->shore());
+        Sanctum::actingAs($this->developer());
 
         $this->postJson('/api/module-settings', [
             'vessel_name' => 'VESSEL A',
@@ -133,9 +139,20 @@ class ModuleSettingTest extends TestCase
         ])->assertStatus(403)->assertJson(['success' => false]);
     }
 
-    public function test_unknown_module_is_rejected(): void
+    public function test_admin_cannot_post(): void
     {
         Sanctum::actingAs($this->shore());
+
+        $this->postJson('/api/module-settings', [
+            'vessel_name' => 'VESSEL A',
+            'module' => 'viq',
+            'is_enabled' => false,
+        ])->assertStatus(403)->assertJson(['success' => false]);
+    }
+
+    public function test_unknown_module_is_rejected(): void
+    {
+        Sanctum::actingAs($this->developer());
 
         $this->postJson('/api/module-settings', [
             'vessel_name' => 'VESSEL A',
@@ -146,8 +163,8 @@ class ModuleSettingTest extends TestCase
 
     public function test_post_upserts_and_records_updated_by(): void
     {
-        $shore = $this->shore();
-        Sanctum::actingAs($shore);
+        $developer = $this->developer();
+        Sanctum::actingAs($developer);
 
         $this->postJson('/api/module-settings', [
             'vessel_name' => 'VESSEL C',
@@ -159,7 +176,7 @@ class ModuleSettingTest extends TestCase
             'vessel_name' => 'VESSEL C',
             'module' => 'vessel_photos',
             'is_enabled' => false,
-            'updated_by' => $shore->username,
+            'updated_by' => $developer->username,
         ]);
         $this->assertDatabaseCount('module_settings', 1);
 
@@ -191,10 +208,19 @@ class ModuleSettingTest extends TestCase
             ->assertJson(['success' => false]);
     }
 
+    public function test_admin_cannot_get_all(): void
+    {
+        Sanctum::actingAs($this->shore());
+
+        $this->getJson('/api/module-settings/all')
+            ->assertStatus(403)
+            ->assertJson(['success' => false]);
+    }
+
     public function test_all_includes_vessels_known_only_from_users_table(): void
     {
         $this->crew('USERS ONLY VESSEL');
-        Sanctum::actingAs($this->shore());
+        Sanctum::actingAs($this->developer());
 
         $res = $this->getJson('/api/module-settings/all')->assertStatus(200);
 
@@ -209,7 +235,7 @@ class ModuleSettingTest extends TestCase
     {
         ModuleSetting::create(['vessel_name' => 'VESSEL D', 'module' => 'drill', 'is_enabled' => false]);
         ModuleSetting::create(['vessel_name' => 'VESSEL E', 'module' => 'viq', 'is_enabled' => false]);
-        Sanctum::actingAs($this->shore());
+        Sanctum::actingAs($this->developer());
 
         $res = $this->getJson('/api/module-settings/all?vessel_name=VESSEL D')->assertStatus(200);
 

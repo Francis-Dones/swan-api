@@ -8,18 +8,29 @@ use App\Models\User;
  * The one place the crew-vs-shore vessel rule lives.
  *
  * role === 'admin' means a SHORE/reviewer account with unrestricted vessel
- * access; every other account is CREW and is scoped to its own
- * users.vessel_name. A crew request never gets to choose the vessel it
- * operates on -- any client-supplied vessel_name is ignored and replaced with
- * the authenticated account's own. This is deliberate: the mobile client sends
- * its own vessel (which matches), but the value is never trusted.
+ * access; role === 'developer' is the owner/dev role and passes every shore
+ * check too (see User::isShore()); every other account is CREW and is scoped
+ * to its own users.vessel_name. A crew request never gets to choose the
+ * vessel it operates on -- any client-supplied vessel_name is ignored and
+ * replaced with the authenticated account's own. This is deliberate: the
+ * mobile client sends its own vessel (which matches), but the value is never
+ * trusted.
  */
 class VesselScope
 {
-    /** A shore/reviewer account (unrestricted vessel access). */
+    /** A shore/reviewer OR developer account (unrestricted vessel access). */
     public static function isShore(?User $user): bool
     {
         return $user instanceof User && $user->isShore();
+    }
+
+    /**
+     * The owner/dev role. Narrower than isShore() -- used to gate
+     * module-settings, which even a shore ('admin') account may not reach.
+     */
+    public static function isDeveloper(?User $user): bool
+    {
+        return $user instanceof User && $user->isDeveloper();
     }
 
     /**

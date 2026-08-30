@@ -12,7 +12,9 @@
  * authorisation tests need it.
  *
  * role === 'admin' is a SHORE/reviewer account (unrestricted vessel access);
- * every other value is CREW, scoped to its own users.vessel_name.
+ * role === 'developer' is the owner/dev account (superset of shore, plus
+ * module-settings control); every other value is CREW, scoped to its own
+ * users.vessel_name.
  */
 
 use Illuminate\Database\Migrations\Migration;
